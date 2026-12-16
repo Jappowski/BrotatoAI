@@ -23,7 +23,7 @@ def run(game):
             start = frame["ms"]
             player = p["id"]
             wave = frame["wave"]
-            print("Square (4 s), then circle (4 s). Press F8 to cancel.")
+            print("Square (4 s), then circle (4 s). Press Ctrl+Shift+K to cancel.")
         t = (frame["ms"] - start) / 1000
         if p["id"] != player or frame["wave"] != wave:
             raise RuntimeError("The active player or wave changed.")

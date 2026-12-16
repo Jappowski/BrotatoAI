@@ -43,7 +43,9 @@ def projection(bounds, width, height):
 
 
 def key(data):
-    if data.get("control_ready") and len(data["players"]) == 1 and not data.get("wave_ended"):
+    if (data.get("state") == "wave" and not data.get("control_locked")
+            and (data.get("control_ready") or data.get("paused"))
+            and len(data["players"]) == 1 and not data.get("wave_ended")):
         return data.get("arena_id"), data["wave"], data["players"][0]["id"]
 
 
@@ -78,12 +80,16 @@ class Feed:
         previous = (0, 0)
         active = False
         for data in frames(client):
-            self.latest = (time.monotonic(), data)
+            identity = key(data)
+            if data.get("bot_toggle") and identity and not data.get("paused"):
+                self.request = None if self.request else identity
             requested = self.request
-            if requested is None or requested != key(data) or data.get("control_locked"):
+            if requested is None or requested != identity or data.get("paused"):
+                # Only a new request made while paused may wait for resume.
+                if requested is not None and (active or requested != identity):
+                    self.request = None
                 if active:
                     game.manual()
-                self.request = None
                 previous = (0, 0)
                 active = False
             else:
@@ -91,6 +97,7 @@ class Feed:
                 game.sample = data["seq"]
                 game.move(*previous)
                 active = True
+            self.latest = (time.monotonic(), data)
 
 
 class Monitor:
@@ -147,7 +154,8 @@ class Monitor:
         players = data.get("players", [])
         p = players[0] if players else {}
         self.label(left, 91, phase(data), MINT, 15, True)
-        self.label(w-34, 91, data.get("mode", "OFFLINE"), MUTED, 9, True, "e")
+        mode = data.get("mode", "OFFLINE")
+        self.label(w-34, 91, mode, MINT if mode == "BOT" else MUTED, 9, True, "e")
         seconds = data.get("time_left")
         clock = f"{seconds:.1f} s" if seconds is not None else "-"
         hp, maximum = p.get("hp"), p.get("max_hp")
@@ -183,12 +191,25 @@ class Monitor:
                 age = max(0, (data["ms"]-event["ms"])/1000)
                 self.label(w-34, y, f"{age:.1f}s ago", MUTED, 9, anchor="e")
         self.displayed = key(data) if "arena_id" in data else None
-        running = bool(self.feed.request)
-        self.button.configure(text="Stop bot" if running else "Start bot for this wave",
-                              state="normal" if running or self.displayed else "disabled",
-                              bg=RED if running else MINT if self.displayed else GRID,
+        requested = bool(self.feed.request)
+        if data.get("control_locked"):
+            title, hint = "Manual lock", "Restart monitor to unlock"
+        elif requested and data.get("paused"):
+            title, hint = "Cancel start", "Waiting for resume"
+        elif requested and mode == "BOT":
+            title, hint = "Stop bot", "Ctrl+Shift+K locks manual"
+        elif requested:
+            title, hint = "Cancel start", "Starting - awaiting game"
+        elif self.displayed:
+            title = "Start on resume" if data.get("paused") else "Start bot for this wave"
+            hint = "Ctrl+Shift+B in game"
+        else:
+            title = "Bot unavailable"
+            hint = "Waiting for solo wave" if not data.get("wave_ended") else "Wave ended"
+        self.button.configure(text=title,
+                              state="normal" if requested or self.displayed else "disabled",
+                              bg=RED if requested else MINT if self.displayed else GRID,
                               fg=BG, disabledforeground=MUTED)
-        hint = "F8 locked this connection" if data.get("control_locked") else "F8 in game returns control"
         self.label(side+121, h-36, hint, MUTED, 9, anchor="center")
         self.map(side-40, h-138, data, p)
         for i, (name, title, color) in enumerate(LAYERS):

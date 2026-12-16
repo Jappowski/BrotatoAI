@@ -15,6 +15,7 @@ var driver = null
 var control_mode = "MANUAL"
 var expires = 0
 var blocked = false
+var bot_toggle = false
 var incoming = ""
 var recent = {}
 
@@ -119,10 +120,17 @@ func collect_shots(container, shots):
             collect_shots(child, shots)
 
 func _input(event):
-    if event is InputEventKey and event.pressed and event.scancode == KEY_F8:
+    if not (event is InputEventKey) or not event.pressed or event.echo:
+        return
+    if not event.control or not event.shift or event.alt:
+        return
+    if event.scancode == KEY_K:
         blocked = true
+        bot_toggle = false
         release_control()
         print("[BrotatoAI] Manual control locked until reconnect.")
+    elif event.scancode == KEY_B and not blocked and available_player() != null:
+        bot_toggle = not bot_toggle
 
 func release_control():
     if is_instance_valid(controlled) and controlled.get("_current_movement_behavior") == driver:
@@ -200,6 +208,8 @@ func apply_command(line, now):
         driver.init(actor)
         actor.set("_current_movement_behavior", driver)
     driver.direction = Vector2(x, y).clamped(1.0)
+    if control_mode != fields[1]:
+        print("[BrotatoAI] Movement accepted: ", fields[1])
     control_mode = fields[1]
     expires = sample[0]
 
@@ -246,6 +256,7 @@ func _process(_delta):
             recent.clear()
             incoming = ""
             blocked = false
+            bot_toggle = false
             retry_at = now + 1500
             pending = PoolByteArray()
             peer = StreamPeerTCP.new()
@@ -305,6 +316,8 @@ func snapshot(now):
     data.mode = control_mode
     data.control_ready = actor != null
     data.control_locked = blocked
+    data.bot_toggle = bot_toggle and actor != null
+    bot_toggle = false
     for key in recent.keys():
         if recent[key][0] <= now:
             recent.erase(key)

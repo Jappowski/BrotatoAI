@@ -19,7 +19,7 @@ class Game:
             if "control_ready" not in state:
                 raise RuntimeError("Update the mod and restart Brotato to enable movement.")
             if state.get("control_locked"):
-                raise RuntimeError("F8 pressed. Manual control restored.")
+                raise RuntimeError("Ctrl+Shift+K pressed. Manual control restored.")
             self.sample = state["seq"] if state["control_ready"] else None
             yield state
             self.sample = None
@@ -48,7 +48,7 @@ def connect(mode="REMOTE"):
     with socket.socket() as server:
         server.bind(ADDRESS)
         server.listen(1)
-        print(f"{mode} | Waiting for Brotato. Press F8 in the game to cancel.")
+        print(f"{mode} | Waiting for Brotato. Press Ctrl+Shift+K in the game to cancel.")
         client, _ = server.accept()
         with client:
             client.settimeout(10)

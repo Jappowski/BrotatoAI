@@ -41,6 +41,31 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(stream.readline(), b"MANUAL\n")
             self.assertIsNone(feed.request)
 
+    def test_shortcut_toggles_and_lock(self):
+        feed = Feed.__new__(Feed)
+        feed.request = None
+        frame = wave()
+        packets = [dict(frame, bot_toggle=True), dict(frame, seq=2, bot_toggle=True),
+                   dict(frame, seq=3, bot_toggle=True, control_locked=True)]
+        with patch("visualizer.frames", return_value=packets), patch("visualizer.Game") as game:
+            feed.consume(None)
+            game.return_value.move.assert_called_once()
+            game.return_value.manual.assert_called_once()
+            self.assertIsNone(feed.request)
+            self.assertIsNone(key(packets[-1]))
+
+    def test_queue_during_pause_and_cancel_on_next_pause(self):
+        feed = Feed.__new__(Feed)
+        paused = dict(wave(), paused=True, control_ready=False)
+        feed.request = key(paused)
+        self.assertIsNotNone(feed.request)
+        packets = [paused, dict(wave(), seq=2), paused, wave()]
+        with patch("visualizer.frames", return_value=packets), patch("visualizer.Game") as game:
+            feed.consume(None)
+            game.return_value.move.assert_called_once()
+            game.return_value.manual.assert_called_once()
+            self.assertIsNone(feed.request)
+
     def test_view_only(self):
         feed = Feed.__new__(Feed)
         feed.request = None

@@ -84,6 +84,16 @@ func _init():
     create_timer(24.0).connect("timeout", self, "quit")
 
 func simulate_hits():
+    var event = InputEventKey.new()
+    event.scancode = KEY_F8
+    event.pressed = true
+    Input.parse_input_event(event)
+    var toggle = InputEventKey.new()
+    toggle.pressed = true
+    toggle.scancode = KEY_B
+    toggle.control = true
+    toggle.shift = true
+    Input.parse_input_event(toggle)
     var player = current_scene._players[0]
     for dodge in [true, false]:
         player.emit_signal("took_damage", player, 7, Vector2.ZERO, false, dodge, false, false, {}, 0, false)
@@ -96,7 +106,9 @@ func _idle(_delta):
     var mod = root.get_child(root.get_child_count() - 1)
     if mod.get("control_mode") == "AI":
         var event = InputEventKey.new()
-        event.scancode = KEY_F8
+        event.scancode = KEY_K
+        event.control = true
+        event.shift = true
         event.pressed = true
         Input.parse_input_event(event)
         var player = current_scene._players[0]

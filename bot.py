@@ -45,7 +45,7 @@ def run(game):
         key = (frame["wave"], frame["players"][0]["id"])
         if active is None:
             active = key
-            print("BOT active for one wave. Press F8 to take over.")
+            print("BOT active for one wave. Press Ctrl+Shift+K to take over.")
         elif active != key or frame["mode"] != "BOT":
             return
         previous = choose(frame, previous)

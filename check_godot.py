@@ -27,9 +27,12 @@ def check(client):
     player = first["players"][0]
     assert first["materials"] == [{"x": 30, "y": 40}]
     assert (player["hp"], player["max_hp"]) == (18, 25)
+    toggles = int(first["bot_toggle"])
     for _ in range(5):
         game.move(1, 0)
         row = next(states)
+        toggles += int(row["bot_toggle"])
+    assert toggles == 1, toggles
     assert row["mode"] == "REMOTE" and row["players"][0]["x"] > 40, row
     game.stop()
     next(states)
@@ -106,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
             assert row["deaths"] == 1 and row["run_lost"] and row["wave_ended"], row
             assert {"damage", "kill", "death", "wave_end", "defeat"} <= {e["type"] for e in row["events"]}
             assert row["control_locked"] and row["mode"] == "MANUAL", row
-        print("PASS: F8, telemetry, movement, stop, manual release, timeout, reconnect, square and circle")
+        print("PASS: Ctrl+Shift+K, telemetry, movement, stop, manual release, timeout, reconnect, square and circle")
     finally:
         if proc.poll() is None:
             proc.terminate()

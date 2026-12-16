@@ -1,4 +1,4 @@
-# BrotatoAI 0.3.0
+# BrotatoAI 0.3.1
 
 BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs can steer a single player without changing save files.
 
@@ -17,7 +17,7 @@ Press Ctrl+C to stop the receiver. To restart it while the game is running, run 
 
 Close any other receiver, including `bot.py`. Run `Visualizer.cmd` to install the mod and open the monitor. Restart Brotato after updating the mod. For a custom game path, run `python start.py "D:\Games\Brotato" --install-only` and then `python visualizer.py`. The monitor uses Tkinter from the standard Windows Python distribution.
 
-The monitor starts in manual mode. During a single-player wave, click **Start bot for this wave** to use the same decision function as `bot.py`. Click **Stop bot** to regain control. Press **F8** in Brotato to lock manual control until you reconnect. Pausing, a new wave, player loss or a disconnected stream cancels the request. The monitor and the console receiver share port 27841. Run one at a time.
+The monitor starts in manual mode. During a single-player wave, press **Ctrl+Shift+B** in Brotato or click **Start bot for this wave** to use the same decision function as `bot.py`. Press **Ctrl+Shift+B** again or click **Stop bot** to regain control. **Starting** means the request is pending. **BOT** confirms that the game accepted control. The bot may stand still when no enemies or materials are present. If switching windows pauses Brotato, click **Start on resume** and resume the same wave. Press **Ctrl+Shift+K** in Brotato to lock manual control until you reconnect. Pausing an active bot, a new wave, player loss or a disconnected stream cancels the request. The emergency lock requires restarting the monitor before another bot request. F8 remains available to the game. The monitor and the console receiver share port 27841. Run one at a time.
 
 The mint ring marks a player. Red dots represent enemies, yellow dots represent enemy projectiles, blue diamonds mark materials and pink crosses mark healing pickups. Toggle **Motion vectors** to show where objects would be after 250 ms at their current velocity. Turning, collisions and curved shots can change that path. The arena uses equal scale on both axes. **LOCAL VIEW** indicates a player-centered crop when arena bounds are missing.
 
@@ -27,13 +27,13 @@ The right panel shows the current phase, HP, object counts, wave totals and rece
 
 Close any running receiver. Run `MovementTest.cmd` and restart Brotato after installing an update. Start a single-player wave in an open area. The test starts automatically, moves right, down, left and up for one second each, then follows a circle for four seconds. The game still applies speed, collisions and knockback. The test ends by returning control to you.
 
-Press **F8** in the game to cancel and block further commands until reconnect. Ctrl+C also stops the Python controller. Pausing, losing the player, disconnecting or going 300 ms without a fresh command releases control. Only run trusted local programs on port 27841. The loopback protocol has no authentication.
+Press **Ctrl+Shift+K** in the game to cancel and block further commands until reconnect. Ctrl+C also stops the Python controller. Pausing, losing the player, disconnecting or going 300 ms without a fresh command releases control. Only run trusted local programs on port 27841. The loopback protocol has no authentication.
 
 To try the rule-based controller after installation, stop the receiver and run `python bot.py`. It evaluates 16 directions, penalizes nearby enemies and walls, and favors materials. It stops on pause or at the end of one wave. It cannot predict projectiles. If map bounds or materials are unavailable, it skips those scoring terms.
 
 ### In-game verification
 
-Manual testing with Brotato 1.2.0.6 on Steam confirmed that the player followed the square and circle, F8 interrupted a second run, and the rule-based bot moved away from enemies and collected materials. These checks cover single-player movement. Wall avoidance and long-term survival still need separate evaluation.
+Manual testing with Brotato 1.2.0.6 on Steam confirmed that the player followed the square and circle, the previous emergency shortcut interrupted a second run, and the rule-based bot moved away from enemies and collected materials. These checks cover single-player movement. Wall avoidance and long-term survival still need separate evaluation.
 
 ### Python API
 
@@ -70,7 +70,7 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 
 | Field | Meaning |
 | --- | --- |
-| `mode`, `control_ready`, `control_locked` | Current controller, movement availability and F8 lock |
+| `mode`, `control_ready`, `control_locked` | Current controller, movement availability and emergency lock |
 | `arena_id` | Instance ID of the latest arena. Counters reset on a new arena. |
 | `vx`, `vy` | Velocity components in world units per second on players, enemies and shots. Positive Y points down. Use hypot(vx, vy) for speed and atan2(vy, vx) for heading. |
 | `projectiles` | Visible enemy projectiles with an ID, position and velocity. Disabled shots are excluded. |
