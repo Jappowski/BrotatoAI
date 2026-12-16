@@ -1,5 +1,8 @@
 """Single-environment PPO training, resume and deterministic playback."""
 import argparse
+import copy
+import zipfile
+from awake import Awake
 import json
 import os
 import threading
@@ -31,9 +34,40 @@ def baseline(frame, speed):
     return mean(scores) if scores else None
 
 
+def checkpoint_steps(path):
+    with zipfile.ZipFile(path) as archive:
+        if archive.testzip() is not None:
+            raise ValueError(f"Damaged checkpoint: {path}")
+        return int(json.loads(archive.read("data"))["num_timesteps"])
+
+
+def recover(args, path=None, goal=None):
+    if path is None:
+        candidates = sorted((ROOT / "ppo").glob("*/latest.zip"),
+                            key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        if not candidates:
+            raise ValueError("No latest.zip found under runs/ppo.")
+        path = candidates[0]
+    saved = checkpoint_steps(path)
+    config = path.parent / "session.json"
+    settings = json.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+    target = goal or settings.get("goal", 100000)
+    if saved >= target:
+        raise ValueError("Target reached. Use --resume and --steps for additional training.")
+    result = copy.copy(args)
+    result.resume = path
+    result.steps = target - saved
+    result.speed = settings.get("speed", args.speed)
+    print(f"Restoring {path} at step {saved:,}. Target: {target:,}.")
+    return result
+
+
 class Progress:
     """The monitor reads snapshots here without opening another game socket."""
     def __init__(self, args):
+        self.awake = Awake()
+        self.offset = 0
+        self.goal = None
         self.stop = threading.Event()
         self.done = threading.Event()
         self.status = "Preparing model"
@@ -55,6 +89,8 @@ class Progress:
             raise InterruptedError("Stop requested")
         if "ppo_hold" not in row:
             raise RuntimeError("Install mod 0.5.0 and restart Brotato.")
+        if row.get("training"):
+            self.awake.begin()
         if not row.get("training"):
             self.status = "Wave 1: press Ctrl+Shift+T"
         elif not row.get("ppo_hold"):
@@ -108,6 +144,7 @@ class Updates(BaseCallback):
         self.held = False
         self.best = float("-inf")
         self.last_count = 0
+        self.last_bucket = None
 
     def _on_step(self):
         return not self.live.progress.stop.is_set()
@@ -130,11 +167,12 @@ class Updates(BaseCallback):
     def _on_rollout_start(self):
         if self.held:
             save(self.model, self.folder, "latest.zip")
-            if self.num_timesteps % 5000 == 0:
+            if self.num_timesteps // 5000 != self.last_bucket:
                 save(self.model, self.folder, f"step-{self.num_timesteps}.zip")
             row = self.live.session.hold(False)
             self.model._last_obs[0] = observe(row)
             self.held = False
+        self.last_bucket = self.num_timesteps // 5000
 
 
 def execute(args, progress):
@@ -152,7 +190,13 @@ def execute(args, progress):
             model = PPO("MlpPolicy", env, device="cpu", n_steps=500, batch_size=50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
         if not args.watch:
-            progress.target = ((args.steps + model.n_steps - 1) // model.n_steps) * model.n_steps
+            progress.offset = model.num_timesteps
+            progress.goal = progress.offset + args.steps
+            progress.target = progress.goal
+            (directory / "session.json").write_text(json.dumps({
+                "goal": progress.goal, "speed": args.speed, "start": progress.offset,
+                "source": str(source) if source else None
+            }, indent=2), encoding="utf-8")
         progress.status = "Waiting for Brotato"
         try:
             if args.watch:
@@ -186,12 +230,23 @@ def worker(args, progress):
         progress.error = str(error)
         progress.status = "Stopped - see console"
     finally:
+        progress.awake.end()
+        if progress.path is not None:
+            try:
+                (progress.path / "status.json").write_text(json.dumps({
+                    "status": progress.status, "error": progress.error,
+                    "steps": progress.offset + progress.steps, "episodes": progress.episodes,
+                    "ended_at": datetime.now().isoformat()
+                }, indent=2), encoding="utf-8")
+            except OSError as exc:
+                print("Could not save session status:", exc)
         progress.done.set()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--recover", action="store_true", help="Continue the most recent local training goal")
     modes.add_argument("--resume", type=Path, help="Local PPO checkpoint to continue")
     modes.add_argument("--watch", type=Path, help="Local PPO checkpoint to play")
     parser.add_argument("--steps", type=int, default=100000)
@@ -201,6 +256,11 @@ def main():
     args = parser.parse_args()
     if args.steps <= 0 or args.episodes <= 0 or not 1 <= args.speed <= 3:
         parser.error("Choose positive counts and a speed from 1 to 3.")
+    if args.recover:
+        try:
+            args = recover(args)
+        except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
+            parser.error(str(exc))
     progress = Progress(args)
     if args.no_view:
         worker(args, progress)
@@ -208,7 +268,26 @@ def main():
         import tkinter as tk
         from ppo_view import TrainingMonitor
         root = tk.Tk()
-        TrainingMonitor(root, progress)
+        def restart():
+            nonlocal args, progress, thread
+            if not progress.done.is_set():
+                return
+            thread.join()
+            path = progress.path / "latest.zip" if progress.path else None
+            if not progress.watch and path and path.is_file():
+                try:
+                    args = recover(args, path, progress.goal)
+                except (ValueError, KeyError, OSError, zipfile.BadZipFile) as exc:
+                    from tkinter import messagebox
+                    messagebox.showerror("Cannot resume", str(exc))
+                    return
+            progress = Progress(args)
+            monitor.feed = progress
+            monitor.last = None
+            thread = threading.Thread(target=worker, args=(args, progress))
+            thread.start()
+
+        monitor = TrainingMonitor(root, progress, restart)
         thread = threading.Thread(target=worker, args=(args, progress))
         thread.start()
         try:

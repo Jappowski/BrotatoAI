@@ -29,9 +29,18 @@ From the repository folder on Windows, run these commands once. The existing loc
 1. Close Brotato after updating the mod. Run `TrainPPO.cmd` and wait for the monitor to say **Waiting for Brotato**.
 2. Launch Brotato through Steam. Select a dedicated profile and start a solo first wave with Well-Rounded, SMG and Danger 0. These are recommended choices. The trainer uses the actual starting setup.
 3. Press **Ctrl+Shift+T** in the game to authorize repeated restarts. Keep the game focused. The default session requests 100,000 steps at 2x speed.
-4. **Stop and save** ends the session and writes the latest policy if any steps ran. **Ctrl+Shift+K** locks manual control in Brotato. The game can continue after Python stops. If the monitor says **Stopped**, check the console before closing it.
+4. **Stop and save** ends the session and writes the latest policy if any steps ran. **Ctrl+Shift+K** locks manual control in Brotato. The game can continue after Python stops. If the monitor says **Stopped**, check the error in the window and use **Resume session** after correcting the cause.
 
 The white arrow shows the selected action. Colored arrows show measured motion. The chart plots the last 50 completed rewards. The gold line is the mean from local rule-based runs matching character, weapon, difficulty and speed. **No data** means there is no matching baseline. To collect one, stop PPO and run `python training.py --episodes 10 --speed 2` separately. Matching loadout and speed do not guarantee identical random waves or other game settings.
+
+### Background training and recovery
+
+On Windows the PPO worker requests that the system and display stay awake during an authorized session. **Awake** indicates Windows accepted the request. The worker releases it on completion, cancellation or error. This leaves your power plan unchanged. A screen saver, security lock, manual sleep or closing the lid can still interrupt the game. In the Brotato main menu, set **Options > Audio > On losing focus > Do nothing** for background play.
+
+- **Window still open:** after an interruption or **Stop and save**, click **Resume session**. Use **Retry session** if the connection failed before a checkpoint was created. Close via the window's X to exit.
+- **Window already closed:** run `ResumePPO.cmd` to continue the most recently modified local `runs/ppo/*/latest.zip`. Only keep trusted model files there. Run `TrainPPO.cmd` without flags for a new model.
+- **In Brotato:** start or return to an active solo first wave on the training profile with the original loadout. Press **Ctrl+Shift+T** again after connecting. Each restart begins a new wave, discarding the partial rollout.
+- The step counter includes the checkpoint's previous steps. Recovery uses the remaining budget toward the saved goal. Older sessions without `session.json` default to 100,000 total steps at 2x. PPO completes full rollouts, so the final count can exceed the target by up to 499 steps. The new session folder contains `session.json` and, on orderly exit or a handled failure, `status.json` with the stop reason.
 
 ### Save, resume and watch
 

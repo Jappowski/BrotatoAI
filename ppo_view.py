@@ -5,15 +5,29 @@ from visualizer import Monitor, projection, BG, PANEL, GRID, INK, MUTED, MINT, G
 
 
 class TrainingMonitor(Monitor):
-    def __init__(self, root, progress):
+    def __init__(self, root, progress, restart=None):
+        self.restart = restart
         super().__init__(root, progress)
         root.title("BrotatoAI  /  PPO")
         root.geometry("1160x800")
         root.minsize(940, 700)
-        root.protocol("WM_DELETE_WINDOW", self.control)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def close(self):
+        if self.feed.done.is_set():
+            self.root.destroy()
+        else:
+            self.control()
+
+    def can_resume(self):
+        p = self.feed
+        return bool(self.restart and p.done.is_set() and
+                    (p.watch or p.goal is None or p.offset + p.steps < p.goal))
 
     def control(self):
-        if self.feed.done.is_set():
+        if self.can_resume():
+            self.restart()
+        elif self.feed.done.is_set():
             self.root.destroy()
         else:
             self.feed.stop.set()
@@ -24,7 +38,7 @@ class TrainingMonitor(Monitor):
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
         latest = p.latest
         stamp = (w, h, p.status, latest and latest[0], self.vectors.get(),
-                 p.done.is_set(), p.stop.is_set(), p.steps)
+                 p.done.is_set(), p.stop.is_set(), p.steps, p.offset, p.awake.active)
         if w >= 900 and self.last != stamp:
             self.draw(w, h, latest[1] if latest else {}, p.status)
             self.last = stamp
@@ -40,7 +54,7 @@ class TrainingMonitor(Monitor):
         left, right = side+16, w-34
         c.create_rectangle(side+1, 313, w-19, h-19, fill=PANEL, outline="")
         done = p.done.is_set()
-        count = p.episodes if p.watch else p.steps
+        count = p.episodes if p.watch else p.offset + p.steps
         title = "Episodes" if p.watch else "Steps"
         self.label(left, 336, title, MUTED)
         self.label(right, 336, f"{count:,} / {p.target:,}", INK, 10, True, "e")
@@ -75,14 +89,20 @@ class TrainingMonitor(Monitor):
             c.create_oval(x-3, y-3, x+3, y+3, fill=MINT, outline="")
         else:
             self.label(left+105, (top+bottom)/2, "Awaiting first episode", MUTED, 9, anchor="center")
-        self.button.configure(text="Close" if done else "Stopping..." if p.stop.is_set() else
+        finished_label = "Close"
+        if self.can_resume():
+            finished_label = "Replay again" if p.watch else "Resume session" if p.steps or p.offset else "Retry session"
+        self.button.configure(text=finished_label if done else "Stopping..." if p.stop.is_set() else
                               "Stop playback" if p.watch else "Stop and save",
                               state="normal" if done or not p.stop.is_set() else "disabled",
                               bg=MINT if done else RED)
-        self.label(left+105, h-36, "See console for details" if done else "Ctrl+Shift+K in game",
+        self.label(left+105, h-36, "Close window to exit" if done else "Awake  /  Ctrl+Shift+K" if p.awake.active else "Ctrl+Shift+K in game",
                    MUTED, 9, anchor="center")
         if data.get("mode") == "AI":
             self.label(32, 69, "White arrow = PPO action", INK, 9)
+        if done and p.error:
+            c.create_rectangle(26, 66, side-25, 115, fill=PANEL, outline=GRID)
+            self.label(40, 90, p.error[:74], GOLD, 10, True)
         if not data.get("training") and not done:
             c.create_rectangle(26, 66, side-25, 111, fill=PANEL, outline=GRID)
             self.label(40, 88, "Test profile   /   Solo wave 1   /   Ctrl+Shift+T to authorize restarts", GOLD, 11, True)
