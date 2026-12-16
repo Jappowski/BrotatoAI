@@ -30,6 +30,97 @@ var run_won = false
 var events = []
 var event_number = 0
 
+# Training is authorized locally, never by a network command alone.
+var training = false
+var authorized_arena = 0
+var training_profile = null
+var reset_pending = false
+var previous_speed = null
+var training_error = ""
+var training_gold = 0
+var last_action_seq = 0
+
+func restore_speed():
+    if previous_speed != null:
+        Engine.time_scale = previous_speed
+        previous_speed = null
+
+func stop_training(reason = ""):
+    restore_speed()
+    training = false
+    reset_pending = false
+    training_error = reason
+    authorized_arena = 0
+
+func valid_run():
+    var run = get_node_or_null("/root/RunData")
+    var progress = get_node_or_null("/root/ProgressData")
+    var menu = get_node_or_null("/root/MenuData")
+    var scene = get_tree().current_scene
+    if not is_instance_valid(scene) or run == null or progress == null or menu == null:
+        return false
+    if scene.filename != menu.get("game_scene") or scene.get_instance_id() != arena_id:
+        return false
+    if run.get("current_wave") != 1 or run.get("is_coop_run") == true:
+        return false
+    return run.has_method("reset") and progress.has_method("reset_and_save_new_run_state") and progress.get("current_profile_id") != null
+
+func toggle_training():
+    if training:
+        stop_training("Training cancelled in game.")
+        release_control()
+        return
+    if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED or blocked or available_player() == null or not valid_run():
+        training_error = "Start a solo first wave with the training receiver connected."
+        return
+    training_profile = get_node("/root/ProgressData").get("current_profile_id")
+    authorized_arena = arena_id
+    training_error = ""
+    training = true
+    print("[BrotatoAI] First-wave training armed.")
+
+func restart_episode(expected):
+    if not training or not reset_pending or blocked or peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+        return
+    if not valid_run() or expected != arena_id or expected != authorized_arena:
+        stop_training("Arena changed before reset.")
+        return
+    var progress = get_node("/root/ProgressData")
+    if progress.get("current_profile_id") != training_profile:
+        stop_training("Profile changed.")
+        return
+    var path = get_node("/root/MenuData").get("game_scene")
+    if not ResourceLoader.exists(path):
+        stop_training("Game scene unavailable.")
+        return
+    release_control()
+    progress.reset_and_save_new_run_state()
+    get_node("/root/RunData").reset(true)
+    get_tree().paused = false
+    var err = get_tree().change_scene(path)
+    if err != OK:
+        stop_training("Could not reload the arena.")
+
+func training_frame(data, run):
+    if training and not reset_pending and (not valid_run() or authorized_arena != arena_id):
+        stop_training("Left the first wave.")
+    data.last_action_seq = last_action_seq
+    data.training = training
+    data.training_error = training_error
+    data.reset_pending = reset_pending
+    data.speed = Engine.time_scale
+    var scene = get_tree().current_scene
+    if is_instance_valid(scene) and scene.get_instance_id() == arena_id and run != null and run.has_method("get_player_gold") and run.has_method("get_player_count") and run.get_player_count() > 0:
+        if not wave_ended:
+            training_gold = run.get_player_gold(0)
+        data.difficulty = run.get("current_difficulty")
+        if run.has_method("get_player_character") and run.has_method("get_player_selected_weapon"):
+            var character = run.get_player_character(0)
+            var weapon = run.get_player_selected_weapon(0)
+            data.character = character.get("my_id") if character != null else null
+            data.weapon = weapon.get("my_id") if weapon != null else null
+    data.gold = training_gold
+
 func note(kind, value = 1):
     event_number += 1
     events.append({"id": event_number, "ms": OS.get_ticks_msec(), "type": kind, "value": value})
@@ -72,6 +163,10 @@ func observe():
         return
     if scene.get_instance_id() != arena_id:
         arena_id = scene.get_instance_id()
+        training_gold = 0
+        if reset_pending:
+            reset_pending = false
+            authorized_arena = arena_id
         damage_taken = 0
         kills = 0
         deaths = 0
@@ -124,7 +219,10 @@ func _input(event):
         return
     if not event.control or not event.shift or event.alt:
         return
-    if event.scancode == KEY_K:
+    if event.scancode == KEY_T:
+        toggle_training()
+    elif event.scancode == KEY_K:
+        stop_training("Emergency stop.")
         blocked = true
         bot_toggle = false
         release_control()
@@ -133,6 +231,7 @@ func _input(event):
         bot_toggle = not bot_toggle
 
 func release_control():
+    restore_speed()
     if is_instance_valid(controlled) and controlled.get("_current_movement_behavior") == driver:
         if is_instance_valid(original):
             controlled.set("_current_movement_behavior", original)
@@ -169,10 +268,29 @@ func _physics_process(_delta):
 
 func apply_command(line, now):
     if line == "MANUAL":
+        stop_training()
         release_control()
         return
     var fields = line.split("|", true)
-    if fields.size() != 4 or not fields[0].is_valid_integer():
+    if fields.size() == 3 and fields[0] == "RESET":
+        if training and not blocked and not reset_pending and fields[1] == str(authorized_arena) and fields[2].is_valid_integer():
+            var age = now - int(fields[2])
+            if age >= 0 and age < DEADLINE_MS and valid_run() and (wave_ended or deaths > 0 or available_player() != null):
+                reset_pending = true
+                call_deferred("restart_episode", authorized_arena)
+        return
+    if reset_pending:
+        return
+    var speed = 1.0
+    if fields.size() == 5 and fields[1] == "AI" and training and fields[4].is_valid_float():
+        speed = float(fields[4])
+        if not (speed >= 1.0 and speed <= 3.0):
+            release_control()
+            return
+    elif fields.size() != 4:
+        release_control()
+        return
+    if not fields[0].is_valid_integer():
         release_control()
         return
     var seq = int(fields[0])
@@ -207,9 +325,16 @@ func apply_command(line, now):
         actor.add_child(driver)
         driver.init(actor)
         actor.set("_current_movement_behavior", driver)
+    if training and fields.size() == 5:
+        if previous_speed == null:
+            previous_speed = Engine.time_scale
+        Engine.time_scale = speed
+    else:
+        restore_speed()
     driver.direction = Vector2(x, y).clamped(1.0)
     if control_mode != fields[1]:
         print("[BrotatoAI] Movement accepted: ", fields[1])
+    last_action_seq = seq
     control_mode = fields[1]
     expires = sample[0]
 
@@ -250,12 +375,15 @@ func _process(_delta):
     if status == StreamPeerTCP.STATUS_CONNECTING:
         return
     if status != StreamPeerTCP.STATUS_CONNECTED:
+        if training:
+            stop_training("Disconnected.")
         if control_mode != "MANUAL":
             release_control()
         if now >= retry_at:
             recent.clear()
             incoming = ""
             blocked = false
+            training_error = ""
             bot_toggle = false
             retry_at = now + 1500
             pending = PoolByteArray()
@@ -301,6 +429,7 @@ func snapshot(now):
     var data = {"v": 1, "seq": sequence, "ms": now, "paused": tree.paused,
         "state": "menu", "players": [], "enemies": [], "wave": null, "time_left": null}
     var actor = available_player()
+    training_frame(data, get_node_or_null("/root/RunData"))
     data.arena_id = arena_id
     data.damage_taken = damage_taken
     data.kills = kills

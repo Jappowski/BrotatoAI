@@ -114,3 +114,41 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
         if proc.poll() is None:
             proc.terminate()
         proc.wait(timeout=5)
+
+    # Run a second process with mock singletons. No game files or saves are used.
+    from training import Episodes
+    arena = project / "arena.tscn"
+    arena.write_text('[gd_scene load_steps=2 format=2]\n'
+                     '[ext_resource path="res://tests/training_arena.gd" type="Script" id=1]\n'
+                     '[node name="Arena" type="Node"]\nscript = ExtResource( 1 )\n')
+    fixture = project / "tests/training_fixture.gd"
+    fixture.write_text(fixture.read_text().replace("res://mods-unpacked/Konrad-BrotatoAI/mod_main.gd",
+                                                   entry.as_posix()))
+    proc = subprocess.Popen([sys.argv[1], "--no-window", "--path", tmp,
+                             "-s", "res://tests/training_fixture.gd"])
+    try:
+        conn, _ = server.accept()
+        with conn:
+            conn.settimeout(4)
+            game = Game(conn, "AI")
+            episodes = Episodes(game, 2)
+            initial = next(episodes.stream)
+            assert not initial["training"]
+            conn.sendall(f"RESET|{initial['arena_id']}|{initial['ms']}\n".encode())
+            assert next(episodes.stream)["arena_id"] == initial["arena_id"]
+            for expected in ("cleared", "death", "cleared"):
+                row = episodes.reset()
+                assert row["character"] == "test_character" and row["gold"] == 4
+                result = None
+                speeds = []
+                while not result:
+                    row, score, result = episodes.step((1, 0))
+                    speeds.append(row["speed"])
+                assert result == expected and 2 in speeds and speeds[-1] == 1, (result, speeds)
+            game.manual()
+            assert not next(episodes.stream)["training"]
+        print("PASS: arming, three resets, loadout, death, clear and speed restoration")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait(timeout=5)

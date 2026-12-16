@@ -1,6 +1,6 @@
-# BrotatoAI 0.3.1
+# BrotatoAI 0.4.0
 
-BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs can steer a single player without changing save files.
+BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs steer a single player. First-wave training restarts the current run and uses the game's normal save routines.
 
 ## Quick start
 
@@ -12,6 +12,40 @@ You need Python 3.10 or later. The receiver uses only the standard library.
 4. Start a wave and compare the console with the health bar. Move to check the coordinates and watch the enemy count change.
 
 Press Ctrl+C to stop the receiver. To restart it while the game is running, run `Start.cmd` again. The mod reconnects automatically.
+
+## First-wave experiments
+
+**Use a separate in-game profile.** Each reset discards the current run on the selected profile and invokes the game's normal restart and save logic. Progress, statistics and cloud saves may change. The mod does not create or switch profiles or restore old saves.
+
+1. Close the other receivers and Brotato. Run `FirstWave.cmd`, then launch Brotato through Steam.
+2. Select your test profile and start a fresh solo run. For a reproducible baseline, try Well-Rounded, SMG and Danger 0. Keep the same starting choices across comparisons.
+3. During wave 1, press **Ctrl+Shift+T** in Brotato. This authorizes repeated restarts for the connection and restarts the introductory wave immediately. The three measured episodes begin with fresh arenas.
+4. Watch the terminal for the loadout, kills, damage and reward. The controller repeats wave 1 after death or completion. It releases control after the final episode. Play may continue normally afterwards.
+
+**Ctrl+Shift+K** stops control and locks it until reconnect. Ctrl+C closes the Python controller. A pause or stale command interrupts the experiment. Keep the game focused. No shop automation or subsequent waves are included in this stage.
+
+The default launcher runs the existing rule-based bot for three episodes at normal speed. It requires no additional packages and writes one record per completed episode to `runs/wave1-*.jsonl`. To change the count and speed, run `python training.py --episodes 10 --speed 2` after installing the mod. Speed accepts 1 through 3. Increasing speed changes the number of decisions per simulated second. The engine's original time scale is restored when remote control ends.
+
+### Gymnasium adapter
+
+Install the optional dependency with `python -m pip install -r requirements-training.txt` in your own virtual environment. Run one environment per game connection. The following example samples random actions for a single episode.
+
+```python
+from brotato_env import BrotatoEnv
+
+with BrotatoEnv(game_speed=1) as env:
+    obs, info = env.reset()
+    while True:
+        obs, reward, terminated, truncated, info = env.step(env.action_space.sample())
+        if terminated or truncated:
+            break
+```
+
+The observation has 167 float32 values clipped to [-1, 1]. Seven values describe health fraction, remaining time, gold and four wall distances. For the nearest 12 enemies, 12 shots, 6 materials and 2 healing items, five values encode presence, relative X/Y and velocity X/Y. Missing entities use zero padding. The action is a two-dimensional movement vector. The raw sample is in `info["frame"]`.
+
+The initial reward adds 0.1 per elapsed game second, 0.25 per net gold gained and 0.1 per kill, subtracts damage taken, and adds 10 for clearing the wave or subtracts 10 for dying. Net gold can include spending and passive income. The controller waits for action acknowledgement or a terminal event. This is a real-time simulation. Python seeds do not seed Brotato, and a slow learner may exceed the 300 ms command deadline. A lost connection or an unexpected loadout raises an error. No neural network weights are trained by the baseline.
+
+Automated tests cover simulated first-wave restarts, loadout preservation, speed restoration and both outcomes. Live restart behavior still needs verification on a test profile.
 
 ## Live arena monitor
 
@@ -71,6 +105,8 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 | Field | Meaning |
 | --- | --- |
 | `mode`, `control_ready`, `control_locked` | Current controller, movement availability and emergency lock |
+| `training`, `training_error`, `reset_pending`, `speed`, `last_action_seq` | Local authorization, diagnostic, reset status, engine time scale and last accepted command |
+| `character`, `weapon`, `difficulty`, `gold` | Starting selections and latest sampled balance when available |
 | `arena_id` | Instance ID of the latest arena. Counters reset on a new arena. |
 | `vx`, `vy` | Velocity components in world units per second on players, enemies and shots. Positive Y points down. Use hypot(vx, vy) for speed and atan2(vy, vx) for heading. |
 | `projectiles` | Visible enemy projectiles with an ID, position and velocity. Disabled shots are excluded. |
