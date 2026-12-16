@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Godot imports and local configuration
+.godot/
+.import/
+export_credentials.cfg
+override.cfg
+override.cfg.disabled
+
+# Local telemetry and training artifacts
+*.jsonl
+*.log
+recordings/
+runs/
+checkpoints/
+*.pt
+*.pth
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
