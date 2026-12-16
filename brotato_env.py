@@ -27,7 +27,9 @@ def observe(frame):
 class BrotatoEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, game_speed=1):
+    def __init__(self, game_speed=1, observer=None, stop=None):
+        self.observer = observer
+        self.stop = stop
         self.action_space = gym.spaces.Box(-1, 1, shape=(2,), dtype=np.float32)
         self.observation_space = gym.spaces.Box(-1, 1, shape=(167,), dtype=np.float32)
         if not 1 <= game_speed <= 3:
@@ -38,8 +40,9 @@ class BrotatoEnv(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         if self.connection is None:
-            context = connect("AI")
+            context = connect("AI", self.stop)
             game = context.__enter__()
+            game.observer = self.observer
             self.connection = context
             self.session = Episodes(game, self.speed)
         frame = self.session.reset()

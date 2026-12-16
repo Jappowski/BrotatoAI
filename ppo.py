@@ -1,0 +1,225 @@
+"""Single-environment PPO training, resume and deterministic playback."""
+import argparse
+import json
+import os
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from statistics import mean
+
+import torch
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback
+
+from brotato_env import BrotatoEnv, observe
+
+ROOT = Path("runs")
+SETUP = ("character", "weapon", "difficulty")
+
+
+def baseline(frame, speed):
+    scores = []
+    for path in ROOT.glob("wave1-*.jsonl"):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                item = json.loads(line)
+                if item["speed"] == speed and all(item[k] == frame[k] for k in SETUP):
+                    scores.append(float(item["reward"]))
+            except (KeyError, ValueError, TypeError):
+                continue
+    return mean(scores) if scores else None
+
+
+class Progress:
+    """The monitor reads snapshots here without opening another game socket."""
+    def __init__(self, args):
+        self.stop = threading.Event()
+        self.done = threading.Event()
+        self.status = "Preparing model"
+        self.latest = None
+        self.request = None
+        self.watch = bool(args.watch)
+        self.speed = args.speed
+        self.target = args.episodes if self.watch else args.steps
+        self.steps = self.episodes = 0
+        self.score = 0
+        self.history = ()
+        self.action = (0, 0)
+        self.reference = None
+        self.error = None
+        self.path = None
+
+    def receive(self, row):
+        if self.stop.is_set():
+            raise InterruptedError("Stop requested")
+        if "ppo_hold" not in row:
+            raise RuntimeError("Install mod 0.5.0 and restart Brotato.")
+        if not row.get("training"):
+            self.status = "Wave 1: press Ctrl+Shift+T"
+        elif not row.get("ppo_hold"):
+            self.status = "Watching PPO" if self.watch else "Collecting experience"
+        self.latest = (time.monotonic(), row)
+
+
+class LiveEnv(BrotatoEnv):
+    def __init__(self, progress, log):
+        super().__init__(progress.speed, progress.receive, progress.stop)
+        self.progress = progress
+        self.log = log
+
+    def reset(self, **kwargs):
+        obs, info = super().reset(**kwargs)
+        p = self.progress
+        p.score = 0
+        p.action = (0, 0)
+        if p.episodes == 0:
+            p.reference = baseline(info["frame"], p.speed)
+        return obs, info
+
+    def step(self, action):
+        p = self.progress
+        p.action = tuple(map(float, action))
+        obs, score, ended, truncated, info = super().step(action)
+        p.steps += 1
+        p.score += score
+        if ended:
+            p.episodes += 1
+            p.history = (*p.history[-49:], p.score)
+            record = {k: info["frame"].get(k) for k in (*SETUP, "gold", "damage_taken", "kills", "deaths")}
+            record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
+                          speed=p.speed, reward=round(p.score, 4))
+            print(json.dumps(record), file=self.log, flush=True)
+            print(f"Episode {p.episodes} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
+        return obs, score, ended, truncated, info
+
+
+def save(model, folder, name):
+    temp = folder / "writing.zip"
+    model.save(temp)
+    os.replace(temp, folder / name)
+
+
+class Updates(BaseCallback):
+    def __init__(self, env, folder):
+        super().__init__()
+        self.live = env
+        self.folder = folder
+        self.held = False
+        self.best = float("-inf")
+        self.last_count = 0
+
+    def _on_step(self):
+        return not self.live.progress.stop.is_set()
+
+    def _on_rollout_end(self):
+        self.live.session.hold(True)
+        self.held = True
+        p = self.live.progress
+        p.status = "Updating PPO"
+        if p.episodes > self.last_count:
+            self.last_count = p.episodes
+            value = mean(p.history[-10:])
+            self.logger.record("arena/mean_reward_10", value)
+            if p.reference is not None:
+                self.logger.record("arena/bot_reward", p.reference)
+            if value > self.best:
+                save(self.model, self.folder, "best.zip")
+                self.best = value
+
+    def _on_rollout_start(self):
+        if self.held:
+            save(self.model, self.folder, "latest.zip")
+            if self.num_timesteps % 5000 == 0:
+                save(self.model, self.folder, f"step-{self.num_timesteps}.zip")
+            row = self.live.session.hold(False)
+            self.model._last_obs[0] = observe(row)
+            self.held = False
+
+
+def execute(args, progress):
+    torch.set_num_threads(1)
+    directory = ROOT / ("watch" if args.watch else "ppo") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    directory.mkdir(parents=True)
+    progress.path = directory
+    print("Session:", directory.resolve())
+    with (directory / "episodes.jsonl").open("x", encoding="utf-8") as log, LiveEnv(progress, log) as env:
+        tb = str(directory / "tensorboard")
+        source = args.resume or args.watch
+        if source:
+            model = PPO.load(source, env=env, device="cpu", tensorboard_log=tb)
+        else:
+            model = PPO("MlpPolicy", env, device="cpu", n_steps=500, batch_size=50,
+                        learning_rate=0.0003, tensorboard_log=tb, verbose=1)
+        if not args.watch:
+            progress.target = ((args.steps + model.n_steps - 1) // model.n_steps) * model.n_steps
+        progress.status = "Waiting for Brotato"
+        try:
+            if args.watch:
+                for _ in range(args.episodes):
+                    obs, _ = env.reset()
+                    while True:
+                        action, _ = model.predict(obs, deterministic=True)
+                        obs, _, ended, truncated, _ = env.step(action)
+                        if ended or truncated:
+                            break
+            else:
+                model.learn(args.steps, callback=Updates(env, directory),
+                            reset_num_timesteps=not args.resume)
+        finally:
+            env.close()
+            if not args.watch and progress.steps:
+                save(model, directory, "latest.zip")
+                if model.num_timesteps % 5000 == 0:
+                    save(model, directory, f"step-{model.num_timesteps}.zip")
+
+
+def worker(args, progress):
+    try:
+        execute(args, progress)
+        progress.status = "Stopped" if progress.stop.is_set() else "Finished"
+    except (InterruptedError, KeyboardInterrupt):
+        progress.status = "Stopped"
+    except Exception as error:
+        import traceback
+        traceback.print_exc()
+        progress.error = str(error)
+        progress.status = "Stopped - see console"
+    finally:
+        progress.done.set()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--resume", type=Path, help="Local PPO checkpoint to continue")
+    modes.add_argument("--watch", type=Path, help="Local PPO checkpoint to play")
+    parser.add_argument("--steps", type=int, default=100000)
+    parser.add_argument("--episodes", type=int, default=3)
+    parser.add_argument("--speed", type=float, default=2)
+    parser.add_argument("--no-view", action="store_true")
+    args = parser.parse_args()
+    if args.steps <= 0 or args.episodes <= 0 or not 1 <= args.speed <= 3:
+        parser.error("Choose positive counts and a speed from 1 to 3.")
+    progress = Progress(args)
+    if args.no_view:
+        worker(args, progress)
+    else:
+        import tkinter as tk
+        from ppo_view import TrainingMonitor
+        root = tk.Tk()
+        TrainingMonitor(root, progress)
+        thread = threading.Thread(target=worker, args=(args, progress))
+        thread.start()
+        try:
+            root.mainloop()
+        finally:
+            progress.stop.set()
+            thread.join()
+    print(progress.status)
+    if progress.error:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

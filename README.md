@@ -1,4 +1,4 @@
-# BrotatoAI 0.4.0
+# BrotatoAI 0.5.0
 
 BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs steer a single player. First-wave training restarts the current run and uses the game's normal save routines.
 
@@ -12,6 +12,50 @@ You need Python 3.10 or later. The receiver uses only the standard library.
 4. Start a wave and compare the console with the health bar. Move to check the coordinates and watch the enemy count change.
 
 Press Ctrl+C to stop the receiver. To restart it while the game is running, run `Start.cmd` again. The mod reconnects automatically.
+
+## PPO with the live arena monitor
+
+**Use a separate test profile.** Training and playback both restart the current run and use normal game saves. Close the standalone receiver, bot and visualizer. The PPO window includes its own arena view and shares the trainer's connection.
+
+### Setup on a fresh checkout
+
+From the repository folder on Windows, run these commands once. The existing local checkout already has this environment.
+
+    python -m venv .venv
+    .venv\Scripts\python.exe -m pip install -r requirements-training.txt
+
+### First session
+
+1. Close Brotato after updating the mod. Run `TrainPPO.cmd` and wait for the monitor to say **Waiting for Brotato**.
+2. Launch Brotato through Steam. Select a dedicated profile and start a solo first wave with Well-Rounded, SMG and Danger 0. These are recommended choices. The trainer uses the actual starting setup.
+3. Press **Ctrl+Shift+T** in the game to authorize repeated restarts. Keep the game focused. The default session requests 100,000 steps at 2x speed.
+4. **Stop and save** ends the session and writes the latest policy if any steps ran. **Ctrl+Shift+K** locks manual control in Brotato. The game can continue after Python stops. If the monitor says **Stopped**, check the console before closing it.
+
+The white arrow shows the selected action. Colored arrows show measured motion. The chart plots the last 50 completed rewards. The gold line is the mean from local rule-based runs matching character, weapon, difficulty and speed. **No data** means there is no matching baseline. To collect one, stop PPO and run `python training.py --episodes 10 --speed 2` separately. Matching loadout and speed do not guarantee identical random waves or other game settings.
+
+### Save, resume and watch
+
+Each session creates a new timestamped folder beneath `runs/ppo` or `runs/watch`. All files there stay local. Replace SESSION below with the folder name. Only load trusted model files.
+
+    TrainPPO.cmd --steps 1000 --speed 2
+    TrainPPO.cmd --resume runs\ppo\SESSION\latest.zip --steps 10000
+    TrainPPO.cmd --watch runs\ppo\SESSION\best.zip --episodes 3 --speed 1
+
+Use `--no-view` to run in the console. Resume restores the policy, optimizer and model step count. The requested steps are additional. A new session starts with a fresh wave, statistics and best-score history. Playback uses deterministic policy actions in new live waves. It does not replay a recording.
+
+- `latest.zip` stores the most recent policy after an update or orderly stop. A partial rollout is discarded on exit.
+- `step-N.zip` stores periodic checkpoints at 5,000-step boundaries.
+- `best.zip` stores the policy with the highest mean reward over the latest up to ten completed training episodes at rollout boundaries. This is a training metric, not an independent evaluation.
+- `episodes.jsonl` contains the loadout, outcomes, damage, gold, kills and reward of completed waves.
+- Start `TensorBoard.cmd` and open [local TensorBoard](http://127.0.0.1:6006/) for learning curves. A first update is needed for some metrics.
+
+PPO runs a small MLP on CPU, with one environment, 500 steps per rollout and minibatches of 50. Step counts round up to full rollouts. The controller requests a confirmed game pause during policy updates and checkpoint writes. A 10-second watchdog, disconnect or emergency stop releases the pause. The normal 300 ms movement deadline applies outside updates. This is a live simulation, so timing can vary. The window uses the training feed directly. Do not start a second listener.
+
+To exercise learning, resumption, checkpoint loading and playback on isolated mock scenes, run
+
+    .venv\Scripts\python.exe -B check_ppo.py "C:\Tools\Godot_v3.6.1-stable_win64.exe"
+
+The test uses short rollouts and temporary files. It does not train a usable Brotato policy.
 
 ## First-wave experiments
 
@@ -45,7 +89,7 @@ The observation has 167 float32 values clipped to [-1, 1]. Seven values describe
 
 The initial reward adds 0.1 per elapsed game second, 0.25 per net gold gained and 0.1 per kill, subtracts damage taken, and adds 10 for clearing the wave or subtracts 10 for dying. Net gold can include spending and passive income. The controller waits for action acknowledgement or a terminal event. This is a real-time simulation. Python seeds do not seed Brotato, and a slow learner may exceed the 300 ms command deadline. A lost connection or an unexpected loadout raises an error. No neural network weights are trained by the baseline.
 
-Automated tests cover simulated first-wave restarts, loadout preservation, speed restoration and both outcomes. Live restart behavior still needs verification on a test profile.
+Automated tests cover simulated first-wave restarts, loadout preservation, speed restoration and both outcomes. Three live baseline episodes on version 0.4.0 completed with the same starting setup. The PPO pause and resume path has been tested on mock scenes.
 
 ## Live arena monitor
 
@@ -105,6 +149,7 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 | Field | Meaning |
 | --- | --- |
 | `mode`, `control_ready`, `control_locked` | Current controller, movement availability and emergency lock |
+| `ppo_hold` | True while the trainer owns an update pause. |
 | `training`, `training_error`, `reset_pending`, `speed`, `last_action_seq` | Local authorization, diagnostic, reset status, engine time scale and last accepted command |
 | `character`, `weapon`, `difficulty`, `gold` | Starting selections and latest sampled balance when available |
 | `arena_id` | Instance ID of the latest arena. Counters reset on a new arena. |

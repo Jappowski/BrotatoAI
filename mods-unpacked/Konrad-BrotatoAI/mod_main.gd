@@ -39,6 +39,13 @@ var previous_speed = null
 var training_error = ""
 var training_gold = 0
 var last_action_seq = 0
+var hold_until = 0
+
+func end_hold():
+    if hold_until != 0:
+        hold_until = 0
+        get_tree().paused = false
+        next_frame = 0
 
 func restore_speed():
     if previous_speed != null:
@@ -46,6 +53,7 @@ func restore_speed():
         previous_speed = null
 
 func stop_training(reason = ""):
+    end_hold()
     restore_speed()
     training = false
     reset_pending = false
@@ -104,6 +112,7 @@ func restart_episode(expected):
 func training_frame(data, run):
     if training and not reset_pending and (not valid_run() or authorized_arena != arena_id):
         stop_training("Left the first wave.")
+    data.ppo_hold = hold_until != 0
     data.last_action_seq = last_action_seq
     data.training = training
     data.training_error = training_error
@@ -272,6 +281,21 @@ func apply_command(line, now):
         release_control()
         return
     var fields = line.split("|", true)
+    if fields.size() == 2 and fields[0] == "CONTINUE":
+        if fields[1] == str(authorized_arena):
+            end_hold()
+        return
+    if hold_until != 0:
+        return
+    if fields.size() == 3 and fields[0] == "HOLD":
+        if training and not blocked and not reset_pending and fields[1] == str(authorized_arena) and fields[2].is_valid_integer():
+            var latency = now - int(fields[2])
+            if latency >= 0 and latency < DEADLINE_MS and valid_run() and available_player() != null:
+                release_control()
+                hold_until = now + 10000
+                get_tree().paused = true
+                next_frame = 0
+        return
     if fields.size() == 3 and fields[0] == "RESET":
         if training and not blocked and not reset_pending and fields[1] == str(authorized_arena) and fields[2].is_valid_integer():
             var age = now - int(fields[2])
@@ -362,6 +386,7 @@ func receive_commands(now):
         peer.disconnect_from_host()
 
 func _exit_tree():
+    stop_training()
     release_control()
 
 func _ready():
@@ -371,6 +396,8 @@ func _ready():
 func _process(_delta):
     observe()
     var now = OS.get_ticks_msec()
+    if hold_until != 0 and (now >= hold_until or not get_tree().paused):
+        stop_training("PPO update timed out or the game resumed.")
     var status = peer.get_status()
     if status == StreamPeerTCP.STATUS_CONNECTING:
         return
@@ -394,7 +421,7 @@ func _process(_delta):
     if pending.size() == 0:
         if now < next_frame:
             return
-        next_frame = now + PERIOD_MS
+        next_frame = now + (250 if hold_until != 0 else PERIOD_MS)
         sequence += 1
         pending = (JSON.print(snapshot(now)) + "\n").to_utf8()
     # Keep a partial line intact. Skip samples while the receiver is slow.

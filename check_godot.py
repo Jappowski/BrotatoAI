@@ -139,6 +139,10 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
             for expected in ("cleared", "death", "cleared"):
                 row = episodes.reset()
                 assert row["character"] == "test_character" and row["gold"] == 4
+                assert episodes.hold(True)["paused"]
+                import time
+                time.sleep(0.35)
+                assert not episodes.hold(False)["paused"]
                 result = None
                 speeds = []
                 while not result:

@@ -12,10 +12,13 @@ class Game:
             raise ValueError("Expected REMOTE, BOT or AI")
         self.client = client
         self.mode = mode
+        self.observer = None
         self.sample = None
 
     def states(self):
         for state in frames(self.client):
+            if self.observer:
+                self.observer(state)
             if "control_ready" not in state:
                 raise RuntimeError("Update the mod and restart Brotato to enable movement.")
             if state.get("control_locked"):
@@ -44,12 +47,20 @@ class Game:
 
 
 @contextmanager
-def connect(mode="REMOTE"):
+def connect(mode="REMOTE", stop=None):
     with socket.socket() as server:
         server.bind(ADDRESS)
         server.listen(1)
         print(f"{mode} | Waiting for Brotato. Press Ctrl+Shift+K in the game to cancel.")
-        client, _ = server.accept()
+        server.settimeout(0.25)
+        while True:
+            if stop is not None and stop.is_set():
+                raise InterruptedError("Cancelled")
+            try:
+                client, _ = server.accept()
+                break
+            except socket.timeout:
+                continue
         with client:
             client.settimeout(10)
             game = Game(client, mode)

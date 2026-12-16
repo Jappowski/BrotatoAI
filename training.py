@@ -67,6 +67,21 @@ class Episodes:
                 return row
         raise ConnectionError("No new arena received.")
 
+    def hold(self, enabled):
+        prior = self.frame
+        arena = prior["arena_id"]
+        command = f"HOLD|{arena}|{prior['ms']}" if enabled else f"CONTINUE|{arena}"
+        self.game.client.sendall((command + "\n").encode("ascii"))
+        deadline = time.monotonic() + 2
+        for row in self.stream:
+            if not row.get("training") or row["arena_id"] != arena or outcome(row):
+                raise RuntimeError("Training interrupted while synchronizing PPO.")
+            if row.get("ppo_hold") == enabled and (enabled or row["control_ready"]):
+                self.frame = row
+                return row
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Game did not acknowledge PPO synchronization.")
+
     def step(self, action):
         prior = self.frame
         if not prior or outcome(prior):
