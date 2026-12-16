@@ -6,8 +6,7 @@ import tempfile
 from receiver import serve, error_message
 
 DEFAULT = Path(r"E:\Program Files (x86)\Steam\steamapps\common\Brotato")
-PACKAGE = Path(__file__).with_name("Konrad-BrotatoAI.zip")
-SOURCE = PACKAGE.parent / "mods-unpacked" / PACKAGE.stem
+SOURCE = Path(__file__).resolve().parent / "mods-unpacked" / "Konrad-BrotatoAI"
 OLD_HASH = "b09fb2537a02f312821f11342c874314827fe78d0d8556883c374143031157f2"
 
 
@@ -28,7 +27,7 @@ def install(game):
     config = config.replace(b"0.1.2", b"0.2.0")
     if cfg.exists() and cfg.read_bytes() not in (config, previous_config):
         raise ValueError(f"Found an existing configuration at {cfg}. No changes were made.")
-    legacy = game / "mods" / PACKAGE.name
+    legacy = game / "mods" / f"{SOURCE.name}.zip"
     backup = legacy.with_suffix(".zip.disabled")
     files = {target / name: (SOURCE / name).read_bytes()
              for name in ("manifest.json", "remote_movement.gd", "mod_main.gd")}

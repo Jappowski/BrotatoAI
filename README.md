@@ -6,7 +6,7 @@ BrotatoAI streams player and enemy positions, health, and wave information to a 
 
 You need Python 3.10 or later. The receiver uses only the standard library.
 
-1. For a first installation, close Brotato and extract the entire project archive.
+1. Close Brotato and open the project folder from your Git checkout.
 2. Run `Start.cmd`. The default game folder is `E:\Program Files (x86)\Steam\steamapps\common\Brotato`. For another location, run `python start.py "D:\Games\Brotato"` from the project folder instead.
 3. Launch Brotato through Steam. The console should show `Connected. Start a wave.` in the menu.
 4. Start a wave and compare the console with the health bar. Move to check the coordinates and watch the enemy count change.
@@ -20,6 +20,10 @@ Close any running receiver. Run `MovementTest.cmd` and restart Brotato after ins
 Press **F8** in the game to cancel and block further commands until reconnect. Ctrl+C also stops the Python controller. Pausing, losing the player, disconnecting or going 300 ms without a fresh command releases control. Only run trusted local programs on port 27841. The loopback protocol has no authentication.
 
 To try the rule-based controller after installation, stop the receiver and run `python bot.py`. It evaluates 16 directions, penalizes nearby enemies and walls, and favors materials. It stops on pause or at the end of one wave. It cannot predict projectiles. If map bounds or materials are unavailable, it skips those scoring terms.
+
+### In-game verification
+
+Manual testing with Brotato 1.2.0.6 on Steam confirmed that the player followed the square and circle, F8 interrupted a second run, and the rule-based bot moved away from enemies and collected materials. These checks cover single-player movement. Wall avoidance and long-term survival still need separate evaluation.
 
 ### Python API
 
@@ -66,7 +70,9 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 
 ## Development
 
-The 0.2.0 installer reads the source files directly. The optional 0.2.0 mod ZIP is for loaders that support local archives. After editing GDScript, run `python build.py` to refresh the ZIP, move the previous installed mod folder outside the game directory, then run `Start.cmd` and restart Brotato.
+The installer reads the files in `mods-unpacked/Konrad-BrotatoAI` directly. After editing GDScript, close Brotato, move the previous installed mod folder outside the game directory, run `Start.cmd` and restart the game.
+
+Keep generated archives, recordings, model weights and local configuration out of Git. Update this README when commands, controls or telemetry change.
 
 Run these checks from the project folder.
 

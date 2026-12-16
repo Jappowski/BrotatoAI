@@ -1,10 +1,9 @@
 import socket
 import tempfile
 import unittest
-import zipfile
 from pathlib import Path
 from receiver import frames, describe, error_message
-from start import install, PACKAGE
+from start import install, SOURCE
 
 
 class Checks(unittest.TestCase):
@@ -21,11 +20,8 @@ class Checks(unittest.TestCase):
             target = install(game)
             self.assertIn((target / "mod_main.gd").resolve().as_posix(), cfg.read_text(encoding="utf-8"))
             self.assertEqual(install(game), target)
-            with zipfile.ZipFile(PACKAGE) as archive:
-                for name in ("manifest.json", "remote_movement.gd", "mod_main.gd"):
-                    path = "mods-unpacked/Konrad-BrotatoAI/" + name
-                    self.assertEqual(archive.read(path), (PACKAGE.parent / path).read_bytes())
-                    self.assertEqual(archive.read(path), (target / name).read_bytes())
+            for name in ("manifest.json", "remote_movement.gd", "mod_main.gd"):
+                self.assertEqual((SOURCE / name).read_bytes(), (target / name).read_bytes())
             target = target / 'manifest.json'
             target.write_bytes(b"other")
             with self.assertRaises(ValueError):

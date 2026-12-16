@@ -36,3 +36,13 @@ checkpoints/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Generated packages and game exports
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*.pck
+*.exe
