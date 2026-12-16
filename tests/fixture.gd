@@ -2,13 +2,32 @@ extends SceneTree
 
 class Arena:
     extends Node
+    signal end_of_the_wave
+    var _is_run_lost = false
+    var _is_run_won = false
+    var _cleaning_up = false
+    var _consumables = []
     var _players = []
     var _active_golds = []
 class Spawner:
     extends Node
     var enemies = []
+class Shot:
+    extends Node2D
+    var velocity = Vector2(-60, 120)
+    var is_disabled = false
+class Pickup:
+    extends Node2D
+    var consumable_data = {}
+    var heals = true
+
+    func has_healing_effect():
+        return heals
 class Unit:
     extends Node2D
+    signal took_damage(unit, amount, direction, crit, dodge, shield, armor, args, hit_type, one_shot)
+    signal died(unit, args)
+    var linear_velocity = Vector2(30, -40)
     var current_stats = {"health": 18}
     var max_stats = {"health": 25}
     var dead = false
@@ -32,6 +51,18 @@ func _init():
     var spawner = Spawner.new()
     spawner.name = "EntitySpawner"
     scene.add_child(spawner)
+    var shots = Node2D.new()
+    shots.name = "EnemyProjectiles"
+    scene.add_child(shots)
+    for i in range(2):
+        var shot = Shot.new()
+        shot.is_disabled = i == 1
+        shots.add_child(shot)
+        var pickup = Pickup.new()
+        pickup.heals = i == 0
+        pickup.position = Vector2(42, 51)
+        scene.add_child(pickup)
+        scene._consumables.append(pickup)
     var player = Unit.new()
     player.position = Vector2(30, 40)
     var behavior = load("res://entities/units/movement_behaviors/movement_behavior.gd").new()
@@ -49,7 +80,16 @@ func _init():
         scene.add_child(enemy)
         spawner.enemies.append(enemy)
     root.add_child(load("res://mods-unpacked/Konrad-BrotatoAI/mod_main.gd").new())
+    create_timer(0.25).connect("timeout", self, "simulate_hits")
     create_timer(24.0).connect("timeout", self, "quit")
+
+func simulate_hits():
+    var player = current_scene._players[0]
+    for dodge in [true, false]:
+        player.emit_signal("took_damage", player, 7, Vector2.ZERO, false, dodge, false, false, {}, 0, false)
+    var enemy = current_scene.get_node("EntitySpawner").enemies[0]
+    for credited in [false, true]:
+        enemy.emit_signal("died", enemy, {"enemy_killed_by_player": credited})
 
 func _idle(_delta):
     # The test sends an AI command after the route to trigger an emergency stop.
@@ -59,4 +99,8 @@ func _idle(_delta):
         event.scancode = KEY_F8
         event.pressed = true
         Input.parse_input_event(event)
+        var player = current_scene._players[0]
+        player.emit_signal("died", player, {})
+        current_scene._is_run_lost = true
+        current_scene.emit_signal("end_of_the_wave")
     return false

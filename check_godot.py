@@ -21,6 +21,9 @@ def check(client):
     first = next(states)
     assert first["wave"] == 3 and first["mode"] == "MANUAL"
     assert len(first["enemies"]) == 2 and first["enemies"][1]["x"] == 10
+    assert len(first["projectiles"]) == 1 and first["projectiles"][0]["vx"] == -60
+    assert len(first["healing"]) == 1 and first["healing"][0]["y"] == 51
+    assert first["enemies"][0]["vy"] == -40
     player = first["players"][0]
     assert first["materials"] == [{"x": 30, "y": 40}]
     assert (player["hp"], player["max_hp"]) == (18, 25)
@@ -41,6 +44,7 @@ def check(client):
         row = next(states)
     assert row["mode"] == "MANUAL", row
     assert row["players"][0]["y"] > 40
+    assert row["kills"] == 1 and row["damage_taken"] == 7, row
     game.move(-1, 0)
     assert next(states)["mode"] == "REMOTE"
 
@@ -99,6 +103,8 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
                 row = next(stream)
                 if row["control_locked"]:
                     break
+            assert row["deaths"] == 1 and row["run_lost"] and row["wave_ended"], row
+            assert {"damage", "kill", "death", "wave_end", "defeat"} <= {e["type"] for e in row["events"]}
             assert row["control_locked"] and row["mode"] == "MANUAL", row
         print("PASS: F8, telemetry, movement, stop, manual release, timeout, reconnect, square and circle")
     finally:

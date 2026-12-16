@@ -16,6 +16,12 @@ PREVIOUS = {
 }
 
 
+V020 = {
+    "mod_main.gd": "83e5a28ec0a8fe1397859e2a1f693c03ce4054765b16d8cbde115f72698895fe",
+    "manifest.json": "c110d0c9b229718b874e847c07681094c457ee2f1bfe52872b103f8d87ea47e5",
+}
+
+
 def install(game):
     if not (game / "Brotato.exe").is_file():
         raise ValueError(f"Could not find Brotato.exe in {game}")
@@ -23,9 +29,9 @@ def install(game):
     cfg = game / "override.cfg"
     script = (target / "mod_main.gd").resolve().as_posix()
     config = ('; BrotatoAI 0.1.2\n[autoload]\nBrotatoAI="*' + script + '"\n').encode()
-    previous_config = config
-    config = config.replace(b"0.1.2", b"0.2.0")
-    if cfg.exists() and cfg.read_bytes() not in (config, previous_config):
+    previous = [config.replace(b"0.1.2", v) for v in (b"0.1.2", b"0.2.0", b"0.3.0")]
+    config = previous[-1]
+    if cfg.exists() and cfg.read_bytes() not in previous:
         raise ValueError(f"Found an existing configuration at {cfg}. No changes were made.")
     legacy = game / "mods" / f"{SOURCE.name}.zip"
     backup = legacy.with_suffix(".zip.disabled")
@@ -34,7 +40,7 @@ def install(game):
     for path, content in files.items():
         if not path.exists() or path.read_bytes() == content:
             continue
-        if hashlib.sha256(path.read_bytes()).hexdigest() != PREVIOUS.get(path.name):
+        if hashlib.sha256(path.read_bytes()).hexdigest() not in (PREVIOUS.get(path.name), V020.get(path.name)):
             raise ValueError(f"Found a different version of {path}. Move it outside mods-unpacked before installing.")
     if legacy.exists():
         if hashlib.sha256(legacy.read_bytes()).hexdigest() != OLD_HASH or backup.exists():

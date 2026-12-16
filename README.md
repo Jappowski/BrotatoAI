@@ -1,4 +1,4 @@
-# BrotatoAI 0.2.0
+# BrotatoAI 0.3.0
 
 BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs can steer a single player without changing save files.
 
@@ -12,6 +12,16 @@ You need Python 3.10 or later. The receiver uses only the standard library.
 4. Start a wave and compare the console with the health bar. Move to check the coordinates and watch the enemy count change.
 
 Press Ctrl+C to stop the receiver. To restart it while the game is running, run `Start.cmd` again. The mod reconnects automatically.
+
+## Live arena monitor
+
+Close any other receiver, including `bot.py`. Run `Visualizer.cmd` to install the mod and open the monitor. Restart Brotato after updating the mod. For a custom game path, run `python start.py "D:\Games\Brotato" --install-only` and then `python visualizer.py`. The monitor uses Tkinter from the standard Windows Python distribution.
+
+The monitor starts in manual mode. During a single-player wave, click **Start bot for this wave** to use the same decision function as `bot.py`. Click **Stop bot** to regain control. Press **F8** in Brotato to lock manual control until you reconnect. Pausing, a new wave, player loss or a disconnected stream cancels the request. The monitor and the console receiver share port 27841. Run one at a time.
+
+The mint ring marks a player. Red dots represent enemies, yellow dots represent enemy projectiles, blue diamonds mark materials and pink crosses mark healing pickups. Toggle **Motion vectors** to show where objects would be after 250 ms at their current velocity. Turning, collisions and curved shots can change that path. The arena uses equal scale on both axes. **LOCAL VIEW** indicates a player-centered crop when arena bounds are missing.
+
+The right panel shows the current phase, HP, object counts, wave totals and recent events. The last wave's totals remain available in the menu until a new arena loads. The rule-based bot still uses enemies, materials and bounds only.
 
 ## Test movement
 
@@ -61,6 +71,13 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 | Field | Meaning |
 | --- | --- |
 | `mode`, `control_ready`, `control_locked` | Current controller, movement availability and F8 lock |
+| `arena_id` | Instance ID of the latest arena. Counters reset on a new arena. |
+| `vx`, `vy` | Velocity components in world units per second on players, enemies and shots. Positive Y points down. Use hypot(vx, vy) for speed and atan2(vy, vx) for heading. |
+| `projectiles` | Visible enemy projectiles with an ID, position and velocity. Disabled shots are excluded. |
+| `healing` | IDs and positions of consumables with a healing effect. Actual healing depends on the character. |
+| `damage_taken`, `kills`, `deaths` | Wave totals across players. Damage sums positive hit values excluding dodges and protected hits. Kills count enemy deaths credited to players outside cleanup. |
+| `wave_ended`, `run_lost`, `run_won` | Wave and run results. A wave ending alone does not mean the run ended. |
+| `events` | Rolling list of up to 32 wave events. Deduplicate by id within a game session. Entries include ms, type and value. Types are wave_start, damage, kill, death, wave_end, defeat and victory. |
 | `materials`, `bounds` | Material positions and optional arena limits [left, top, right, bottom] |
 | `seq`, `ms` | Sample number and milliseconds since engine startup |
 | `paused` | Whether the scene tree is paused |
@@ -78,5 +95,7 @@ Run these checks from the project folder.
 
     python -B -m unittest discover -s tests
     python -B check_godot.py "C:\Tools\Godot_v3.6.1-stable_win64.exe"
+
+The live monitor and event fields have automated coverage on simulated data. Verify shot direction, healing markers and wave totals against an actual Steam run after updates. The mod observes signals once units appear in a frame. A unit that spawns and dies between observations may be missed.
 
 The second check chooses a free loopback port and requires a separate Godot 3.6.1 executable. It runs a test scene with a player and three enemies, including one dead enemy. It requires no game files.
