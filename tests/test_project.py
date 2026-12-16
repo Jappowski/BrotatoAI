@@ -22,7 +22,7 @@ class Checks(unittest.TestCase):
             self.assertIn((target / "mod_main.gd").resolve().as_posix(), cfg.read_text(encoding="utf-8"))
             self.assertEqual(install(game), target)
             with zipfile.ZipFile(PACKAGE) as archive:
-                for name in ("manifest.json", "mod_main.gd"):
+                for name in ("manifest.json", "remote_movement.gd", "mod_main.gd"):
                     path = "mods-unpacked/Konrad-BrotatoAI/" + name
                     self.assertEqual(archive.read(path), (PACKAGE.parent / path).read_bytes())
                     self.assertEqual(archive.read(path), (target / name).read_bytes())

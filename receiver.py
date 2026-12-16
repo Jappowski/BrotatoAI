@@ -54,7 +54,8 @@ def describe(data):
     p = players[0]
     near = min(enemies, key=lambda e: math.dist((p["x"], p["y"]), (e["x"], e["y"])), default=None)
     pos = lambda a: f"({a['x']:.0f}, {a['y']:.0f})"
-    return (f"{'PAUSED ' if data.get('paused') else ''}Wave {data.get('wave')} | "
+    prefix = f"[{data['mode']}] " if "mode" in data else ""
+    return (prefix + f"{'PAUSED ' if data.get('paused') else ''}Wave {data.get('wave')} | "
             f"HP {p.get('hp')}/{p.get('max_hp')} | P1 {pos(p)} | "
             f"Enemies {len(enemies)} | Nearest enemy {pos(near) if near else '-'}")
 

@@ -1,28 +1,107 @@
+"""Exercise the actual mod over TCP in an isolated Godot 3 test project."""
+import shutil
+import movement_test
+import contextlib
+import io
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
-from receiver import ADDRESS, frames, describe
 
-with socket.socket() as server:
-    server.bind(ADDRESS)
+from control import Game
+from receiver import frames
+
+ROOT = Path(__file__).resolve().parent
+
+
+def check(client):
+    game = Game(client)
+    states = game.states()
+    first = next(states)
+    assert first["wave"] == 3 and first["mode"] == "MANUAL"
+    assert len(first["enemies"]) == 2 and first["enemies"][1]["x"] == 10
+    player = first["players"][0]
+    assert first["materials"] == [{"x": 30, "y": 40}]
+    assert (player["hp"], player["max_hp"]) == (18, 25)
+    for _ in range(5):
+        game.move(1, 0)
+        row = next(states)
+    assert row["mode"] == "REMOTE" and row["players"][0]["x"] > 40, row
+    game.stop()
+    next(states)
+    stopped = next(states)
+    assert stopped["mode"] == "REMOTE"
+    assert next(states)["players"][0]["x"] == stopped["players"][0]["x"]
+    game.manual()
+    assert next(states)["mode"] == "MANUAL"
+    game.move(0, 1)
+    assert next(states)["mode"] == "REMOTE"
+    for _ in range(9):
+        row = next(states)
+    assert row["mode"] == "MANUAL", row
+    assert row["players"][0]["y"] > 40
+    game.move(-1, 0)
+    assert next(states)["mode"] == "REMOTE"
+
+
+with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
+    project = Path(tmp)
+    shutil.copy(ROOT / "project.godot", project)
+    shutil.copytree(ROOT / "tests", project / "tests")
+    base = project / "entities/units/movement_behaviors"
+    base.mkdir(parents=True)
+    shutil.copy(ROOT / "tests/mock_behavior.gd", base / "movement_behavior.gd")
+    server.bind(("127.0.0.1", 0))
     server.listen(1)
     server.settimeout(8)
-    proc = subprocess.Popen([sys.argv[1], "--no-window", "--path", str(Path(__file__).parent),
+    port = server.getsockname()[1]
+    mod = ROOT / "mods-unpacked/Konrad-BrotatoAI"
+    entry = project / "external/mod_main.gd"
+    entry.parent.mkdir()
+    shutil.copy(mod / "remote_movement.gd", entry.parent)
+    entry.write_text((mod / entry.name).read_text().replace("PORT = 27841", f"PORT = {port}"))
+    fixture = project / "tests/fixture.gd"
+    fixture.write_text(fixture.read_text().replace("res://mods-unpacked/Konrad-BrotatoAI/mod_main.gd",
+                                                   entry.as_posix()))
+    proc = subprocess.Popen([sys.argv[1], "--no-window", "--path", tmp,
                              "-s", "res://tests/fixture.gd"])
     try:
         conn, _ = server.accept()
         with conn:
-            conn.settimeout(5)
-            rows = list(frames(conn))
-        assert len(rows) >= 5
-        for row in rows:
-            assert row["wave"] == 3 and row["state"] == "wave"
-            assert len(row["enemies"]) == 2
-            assert row["enemies"][1]["x"] == 10
-            assert row["players"][0]["hp"] == 18
-            assert row["players"][0]["max_hp"] == 25
-        print(len(rows), describe(rows[-1]))
+            conn.settimeout(4)
+            check(conn)
+        conn, _ = server.accept()
+        with conn:
+            conn.settimeout(4)
+            start = next(frames(conn))
+            assert start["mode"] == "MANUAL"
+            positions = []
+
+            class Trace(Game):
+                def states(self):
+                    for row in super().states():
+                        p = row["players"][0]
+                        positions.append((p["x"], p["y"]))
+                        yield row
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                movement_test.run(Trace(conn))
+            x, y = positions[0]
+            assert max(a for a, _ in positions) > x + 75
+            assert max(b for _, b in positions) > y + 75
+            assert min(a for a, _ in positions) < x - 30
+            assert abs(positions[-1][0] - x) < 25 and abs(positions[-1][1] - y) < 25
+            stream = frames(conn)
+            current = next(stream)
+            conn.sendall(f"{current['seq']}|AI|1|0\n".encode())
+            for _ in range(5):
+                row = next(stream)
+                if row["control_locked"]:
+                    break
+            assert row["control_locked"] and row["mode"] == "MANUAL", row
+        print("PASS: F8, telemetry, movement, stop, manual release, timeout, reconnect, square and circle")
     finally:
         if proc.poll() is None:
             proc.terminate()
+        proc.wait(timeout=5)

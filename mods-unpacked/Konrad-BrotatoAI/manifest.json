@@ -1,8 +1,8 @@
 {
   "name": "BrotatoAI",
   "namespace": "Konrad",
-  "version_number": "0.1.1",
-  "description": "Read-only local wave telemetry for BrotatoAI.",
+  "version_number": "0.2.0",
+  "description": "Local telemetry and optional single-player movement control for BrotatoAI.",
   "website_url": "",
   "dependencies": [],
   "extra": {
@@ -16,4 +16,3 @@
     }
   }
 }
-

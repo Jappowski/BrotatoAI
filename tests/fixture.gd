@@ -3,6 +3,7 @@ extends SceneTree
 class Arena:
     extends Node
     var _players = []
+    var _active_golds = []
 class Spawner:
     extends Node
     var enemies = []
@@ -11,6 +12,12 @@ class Unit:
     var current_stats = {"health": 18}
     var max_stats = {"health": 25}
     var dead = false
+    var _movement_behavior
+    var _current_movement_behavior
+
+    func _physics_process(delta):
+        if _current_movement_behavior != null:
+            position += _current_movement_behavior.get_movement() * 100.0 * delta
 class Run:
     extends Node
     var current_wave = 3
@@ -27,8 +34,14 @@ func _init():
     scene.add_child(spawner)
     var player = Unit.new()
     player.position = Vector2(30, 40)
+    var behavior = load("res://entities/units/movement_behaviors/movement_behavior.gd").new()
+    behavior.name = "MovementBehavior"
+    player.add_child(behavior)
+    player._movement_behavior = behavior
+    player._current_movement_behavior = behavior
     scene.add_child(player)
     scene._players.append(player)
+    scene._active_golds.append(player)
     for i in range(3):
         var enemy = Unit.new()
         enemy.position = Vector2(i * 10, 20)
@@ -36,4 +49,14 @@ func _init():
         scene.add_child(enemy)
         spawner.enemies.append(enemy)
     root.add_child(load("res://mods-unpacked/Konrad-BrotatoAI/mod_main.gd").new())
-    create_timer(2.0).connect("timeout", self, "quit")
+    create_timer(24.0).connect("timeout", self, "quit")
+
+func _idle(_delta):
+    # The test sends an AI command after the route to trigger an emergency stop.
+    var mod = root.get_child(root.get_child_count() - 1)
+    if mod.get("control_mode") == "AI":
+        var event = InputEventKey.new()
+        event.scancode = KEY_F8
+        event.pressed = true
+        Input.parse_input_event(event)
+    return false

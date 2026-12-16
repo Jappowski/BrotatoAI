@@ -1,12 +1,20 @@
 from pathlib import Path
+import argparse
 import hashlib
-import sys
+import os
+import tempfile
 from receiver import serve, error_message
 
 DEFAULT = Path(r"E:\Program Files (x86)\Steam\steamapps\common\Brotato")
 PACKAGE = Path(__file__).with_name("Konrad-BrotatoAI.zip")
 SOURCE = PACKAGE.parent / "mods-unpacked" / PACKAGE.stem
 OLD_HASH = "b09fb2537a02f312821f11342c874314827fe78d0d8556883c374143031157f2"
+
+
+PREVIOUS = {
+    "mod_main.gd": "547551038eefce814b367be4715d616bd8b5e9292eccf487b78eb9eb6f94280e",
+    "manifest.json": "0f88496196707d80ae5ea8bc69e1276410a488ef7fd5739969f3f512992491b1",
+}
 
 
 def install(game):
@@ -16,38 +24,56 @@ def install(game):
     cfg = game / "override.cfg"
     script = (target / "mod_main.gd").resolve().as_posix()
     config = ('; BrotatoAI 0.1.2\n[autoload]\nBrotatoAI="*' + script + '"\n').encode()
-    if cfg.exists() and cfg.read_bytes() != config:
+    previous_config = config
+    config = config.replace(b"0.1.2", b"0.2.0")
+    if cfg.exists() and cfg.read_bytes() not in (config, previous_config):
         raise ValueError(f"Found an existing configuration at {cfg}. No changes were made.")
     legacy = game / "mods" / PACKAGE.name
     backup = legacy.with_suffix(".zip.disabled")
     files = {target / name: (SOURCE / name).read_bytes()
-             for name in ("manifest.json", "mod_main.gd")}
+             for name in ("manifest.json", "remote_movement.gd", "mod_main.gd")}
     for path, content in files.items():
-        if path.exists() and path.read_bytes() != content:
+        if not path.exists() or path.read_bytes() == content:
+            continue
+        if hashlib.sha256(path.read_bytes()).hexdigest() != PREVIOUS.get(path.name):
             raise ValueError(f"Found a different version of {path}. Move it outside mods-unpacked before installing.")
     if legacy.exists():
         if hashlib.sha256(legacy.read_bytes()).hexdigest() != OLD_HASH or backup.exists():
             raise ValueError(f"Move {legacy} outside the mods folder to avoid loading the mod twice.")
+    files[cfg] = config
     target.mkdir(parents=True, exist_ok=True)
     for path, content in files.items():
-        if not path.exists():
-            with path.open("xb") as file:
-                file.write(content)
+        if path.exists() and path.read_bytes() == content:
+            continue
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            file.write(content)
+        try:
+            os.replace(file.name, path)
+        finally:
+            Path(file.name).unlink(missing_ok=True)
     if legacy.exists():
         legacy.rename(backup)
-    if not cfg.exists():
-        with cfg.open("xb") as file:
-            file.write(config)
     return target
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Install BrotatoAI and start telemetry.")
+    parser.add_argument("game", type=Path, nargs="?", default=DEFAULT, help="Brotato folder")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--install-only", action="store_true", help="Install without starting the receiver")
+    modes.add_argument("--movement-test", action="store_true", help="Run the square and circle test")
+    args = parser.parse_args()
     try:
-        print("Mod:", install(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT))
-        if "--install-only" not in sys.argv:
+        print("Mod:", install(args.game))
+        if not args.install_only:
             print("If you just installed or updated the mod, restart Brotato through Steam.")
-            serve()
+            if args.movement_test:
+                import movement_test
+                with movement_test.connect() as game:
+                    movement_test.run(game)
+            else:
+                serve()
     except KeyboardInterrupt:
         print()
-    except (OSError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         raise SystemExit(error_message(error))
