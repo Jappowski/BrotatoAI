@@ -1,0 +1,55 @@
+"""Read local policy metadata without loading model weights."""
+import json
+from pathlib import Path
+import zipfile
+from statistics import mean
+
+FRESH = "From scratch  /  391 inputs"
+
+
+def models(root=Path("runs")):
+    choices = {FRESH: None}
+    found = []
+    for group in ("parallel", "ppo"):
+        for path in (root/group).glob("*/*.zip"):
+            if path.stem not in ("latest", "best") and not path.stem.startswith("step-"):
+                continue
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    meta = json.loads(archive.read("data"))
+                size = int(meta["observation_space"]["_shape"][0])
+                count = int(meta["num_timesteps"])
+                if size not in (167, 391):
+                    continue
+                stamp = path.parent.name
+                kind = path.stem if path.stem in ("latest", "best") else "snapshot"
+                label = f"{count:,} steps  /  {size} inputs  /  {kind}  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
+                found.append((path.stat().st_mtime_ns, label, path))
+            except (OSError, KeyError, ValueError, IndexError, TypeError, zipfile.BadZipFile):
+                continue
+    for _, label, path in sorted(found, reverse=True):
+        choices[label if label not in choices else f"{label} {path.parent.name}"] = path
+    return choices
+
+
+def recent_rewards(root=Path("runs/parallel")):
+    for folder in sorted(root.glob("*"), reverse=True):
+        entries = []
+        for path in sorted(folder.glob("worker-*.jsonl")):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    row = json.loads(line)
+                    entries.append((int(row["step"]), path.name, float(row["reward"])))
+                except (KeyError, ValueError, TypeError):
+                    continue
+        if entries:
+            return tuple(value for _, _, value in sorted(entries)[-50:]), len(entries)
+    return (), 0
+
+
+def moving_average(values):
+    return [mean(values[max(0, i-9):i+1]) for i in range(len(values))]

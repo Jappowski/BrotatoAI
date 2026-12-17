@@ -35,6 +35,8 @@ class ArenaGroup(DummyVecEnv):
         self.views = views
         self.stop = views[0].stop
         self.closed = False
+        self.combined_history = ()
+        self.completed = 0
         self.samples = 0
         self.speed_log = None
         self.previous_speed = None
@@ -132,6 +134,11 @@ class ArenaGroup(DummyVecEnv):
             self.held = boundary
             if not boundary:
                 obs = self.sync(False)
+        for done, view in zip(dones, self.views):
+            if done:
+                self.completed += 1
+                self.combined_history = (*self.combined_history[-49:], view.history[-1])
+        self.views[0].combined = (self.combined_history, self.completed)
         return np.stack(obs), np.array(rewards, np.float32), np.array(dones, bool), infos
 
     def close(self):
@@ -207,6 +214,7 @@ def train(args, views, folder):
         p.features = size
         p.offset = p.checkpoint = offset
         p.source = args.resume.stem if model else "New"
+        p.updates = model._n_updates // model.n_epochs if model else 0
         p.goal = p.target = offset + args.steps
         p.status = "Waiting for Brotato"
     (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
@@ -220,7 +228,9 @@ def train(args, views, folder):
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
         if model is not None:
             if model.n_envs != group.num_envs:
-                model = PPO.load(args.resume, env=group, device="cpu", tensorboard_log=tb)
+                model = PPO.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
+                                 n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
+                                 batch_size=30 if len(views)==3 else 50)
             else:
                 model.set_env(group)
         else:

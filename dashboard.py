@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from clients import launch_dashboard
+from progress_chart import models, recent_rewards, moving_average, FRESH
 from visualizer import BG, PANEL, GRID, INK, MUTED, MINT, BLUE, RED, GOLD, LAYERS, projection, Monitor
 
 LOADOUTS = {
@@ -64,7 +65,7 @@ class Dashboard:
         root.configure(bg=BG)
         root.title("BrotatoAI  /  Training dashboard")
         root.geometry("1220x840")
-        root.minsize(1040, 710)
+        root.minsize(1090, 740)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.views = []
         self.thread = None
@@ -90,7 +91,7 @@ class Dashboard:
         self.character.bind("<<ComboboxSelected>>", self.on_character)
         self.danger = self.combo(582, 93, [str(i) for i in range(6)])
         self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000"])
-        self.start_btn = self.button("Start training", self.start, MINT, BG)
+        self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
         self.resume_btn = self.button("Resume", self.resume, GRID, INK)
         self.monitor_btn = self.button("Live monitor", self.manual, GRID, INK)
@@ -103,6 +104,11 @@ class Dashboard:
         tk.Checkbutton(root, variable=self.vectors, bg=BG, fg=INK, selectcolor=PANEL,
                        activebackground=BG, activeforeground=INK, text="Vectors",
                        font=("Segoe UI", 10)).place(relx=1, x=-25, y=155, anchor="ne")
+        self.choices = models()
+        self.preview = recent_rewards()
+        self.model = self.combo(432, 367, list(self.choices))
+        self.model.place_configure(y=17, height=34)
+        self.model.bind("<<ComboboxSelected>>", self.model_changed)
         self.select(4)
         self.tick()
 
@@ -117,6 +123,13 @@ class Dashboard:
         box.place(x=x, y=105, width=width, height=34)
         self.settings.append(box)
         return box
+
+    def model_changed(self, _event=None):
+        self.start_btn.configure(text="Start fresh" if self.model.get() == FRESH else "Continue training")
+        if "167 inputs" in self.model.get():
+            self.note.set("Legacy policy: trees and enemy types remain visible on the maps but are not model inputs.")
+        else:
+            self.note.set("New policy, random weights." if self.model.get() == FRESH else "Continue with saved weights and optimizer.")
 
     def manual(self):
         subprocess.Popen([sys.executable, "-B", "visualizer.py"], cwd=Path(__file__).parent)
@@ -162,6 +175,10 @@ class Dashboard:
             self.on_character(None)
             self.weapon.set(self.last_choices[1])
             self.danger.set(self.last_choices[2])
+        if not checkpoint:
+            checkpoint = self.choices[self.model.get()]
+        else:
+            self.model.set(next(name for name, path in self.choices.items() if path == checkpoint))
         self.last_choices = (self.character.get(),self.weapon.get(),self.danger.get())
         self.args = argparse.Namespace(workers=self.count.get(), setup=setup, resume=checkpoint,
                                        speed=self.tempo[0], steps=steps, watch=None)
@@ -181,13 +198,19 @@ class Dashboard:
             widget.configure(state="readonly")
         for button in self.buttons:
             button.configure(state="normal")
-        self.start_btn.configure(text="New training", state="normal", bg=MINT)
         p = self.views[0]
+        self.choices = models()
+        self.model.configure(values=list(self.choices))
+        latest = p.path / "latest.zip" if p.path else None
+        label = next((name for name, path in self.choices.items() if path == latest), self.model.get())
+        self.model.set(label if label in self.choices else FRESH)
+        self.start_btn.configure(state="normal", bg=MINT)
+        self.model_changed()
         self.note.set(p.error or (p.status + "  /  " + str(p.path)))
         if p.path and (p.path/"latest.zip").is_file() and p.offset+getattr(p, "total_steps", 0) < p.target:
             self.saved_target = p.target
             self.checkpoint = p.path/"latest.zip"
-            self.resume_btn.place(relx=1, x=-270, y=18, height=32, width=112, anchor="ne")
+            self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
         self.thread = None
 
     def close(self):
@@ -214,8 +237,9 @@ class Dashboard:
             c.delete("all")
             self.label(24, 34, "BrotatoAI", INK, 18, True)
             self.label(164, 35, "TRAINING DASHBOARD", MUTED, 10, True)
+            self.label(365, 35, "MODEL", BLUE, 10, True)
             c.create_line(24, 66, w-24, 66, fill=GRID)
-            for x, name in [(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"TOTAL STEPS")]:
+            for x, name in [(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"ADD STEPS" if self.model.get() != FRESH else "TOTAL STEPS")]:
                 self.label(x, 87, name, MUTED, 9, True)
             speed = self.tempo[0]
             self.label(24, 172, f"Speed    {speed:g}x", MINT, 12, True)
@@ -223,7 +247,9 @@ class Dashboard:
             if self.views:
                 p = self.views[0]
                 self.label(w-152, 172, f"PPO {p.updates}    /    {p.offset+getattr(p,'total_steps',0):,} of {p.target:,}", INK, 10, True, "e")
-            for i, (x, y, cw, ch) in enumerate(cells(self.count.get(), w-48, h-285)):
+            chart_width = min(300, int(w*0.215))
+            self.chart(w-chart_width-24, 203, chart_width, h-285)
+            for i, (x, y, cw, ch) in enumerate(cells(self.count.get(), w-60-chart_width, h-285)):
                 self.tile(i, x+24, y+203, cw, ch)
             for i, (name, label, color) in enumerate(LAYERS):
                 x = 33+i*114
@@ -234,6 +260,54 @@ class Dashboard:
                 status = "Shared PPO   /   Ctrl+Shift+K in a game stops all workers   /   White arrows show selected actions"
             self.label(24, h-22, status[:124], GOLD if self.views and self.views[0].error else MUTED, 10)
         self.root.after(55 if self.thread else 120, self.tick)
+
+    def chart(self, x, y, w, h):
+        c = self.canvas
+        if self.views:
+            scores, count = getattr(self.views[0], "combined", ((), 0))
+            caption = "ALL ARENAS"
+        else:
+            scores, count = self.preview
+            caption = "PREVIOUS SESSION"
+        c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
+        left, right = x+14, x+w-14
+        self.label(left, y+21, "REWARD", INK, 11, True)
+        self.label(right, y+21, caption, BLUE, 8, True, "e")
+        self.label(left, y+55, "Completed episodes", MUTED, 10)
+        self.label(right, y+55, str(count), INK, 11, True, "e")
+        averages = moving_average(scores)
+        self.label(left, y+84, "Mean of last 10", MUTED, 10)
+        self.label(right, y+84, f"{averages[-1]:+.2f}" if averages else "-", MINT, 12, True, "e")
+        top, bottom = y+120, y+h-153
+        c.create_rectangle(left, top, right, bottom, fill=BG, outline=GRID)
+        if scores:
+            low, high = min(scores)-0.5, max(scores)+0.5
+            for j in range(3):
+                v = high-(high-low)*j/2
+                yy = top+12+(bottom-top-24)*j/2
+                self.label(left+4, yy, f"{v:.1f}", MUTED, 8)
+                c.create_line(left+40, yy, right-5, yy, fill=GRID)
+            def point(i, v):
+                return (left+43+(right-left-50)*i/max(1,len(scores)-1),
+                        top+12+(bottom-top-24)*(high-v)/(high-low))
+            for values, color, width in [(scores, "#6786a9", 1), (averages, MINT, 2)]:
+                points = [point(i,v) for i,v in enumerate(values)]
+                if len(points)>1:
+                    c.create_line(*points, fill=color, width=width)
+                a,b = points[-1]
+                c.create_oval(a-3,b-3,a+3,b+3,fill=color,outline="")
+            self.label(left,bottom+16,f"Ep. {count-len(scores)+1}",MUTED,9)
+            self.label(right,bottom+16,f"Ep. {count}",MUTED,9,anchor="e")
+        else:
+            self.label(x+w/2,(top+bottom)/2,"Waiting for a full wave",MUTED,9,anchor="center")
+        self.label(left,bottom+43,"Episode",BLUE,9,True)
+        self.label(right,bottom+43,"Rolling mean",MINT,9,True,"e")
+        c.create_line(left,bottom+62,right,bottom+62,fill=GRID)
+        for j,(label, val) in enumerate([("Last reward",scores[-1] if scores else None),
+                                         ("Best of last 50",max(scores) if scores else None)]):
+            self.label(left,bottom+83+26*j,label,MUTED,10)
+            self.label(right,bottom+83+26*j,f"{val:+.2f}" if val is not None else "-",INK,10,True,"e")
+        self.label(left,y+h-18,"Training includes exploration",MUTED,9)
 
     def tile(self, i, x, y, w, h):
         c = self.canvas
