@@ -12,6 +12,7 @@ class Arena:
 class Spawner:
     extends Node
     var enemies = []
+    var neutrals = []
 class Shot:
     extends Node2D
     var velocity = Vector2(-60, 120)
@@ -27,6 +28,7 @@ class Unit:
     extends Node2D
     signal took_damage(unit, amount, direction, crit, dodge, shield, armor, args, hit_type, one_shot)
     signal died(unit, args)
+    var enemy_id = ""
     var linear_velocity = Vector2(30, -40)
     var current_stats = {"health": 18}
     var max_stats = {"health": 25}
@@ -73,9 +75,16 @@ func _init():
     scene.add_child(player)
     scene._players.append(player)
     scene._active_golds.append(player)
+    for label in ["Tree", "Rock", "TreeDead"]:
+        var entity = Unit.new()
+        entity.name = label
+        entity.dead = label == "TreeDead"
+        scene.add_child(entity)
+        spawner.neutrals.append(entity)
     for i in range(3):
         var enemy = Unit.new()
         enemy.position = Vector2(i * 10, 20)
+        enemy.enemy_id = "test_foe"
         enemy.dead = i == 2
         scene.add_child(enemy)
         spawner.enemies.append(enemy)

@@ -67,15 +67,16 @@ def short_model(*args, **kwargs):
 
 
 real_model = ppo.PPO
-with tempfile.TemporaryDirectory() as tmp, patch.object(ppo, "ROOT", Path(tmp)), \
-        patch("brotato_env.connect", mock_connection):
-    with patch.object(ppo, "PPO", short_model):
-        first = session()
-    assert first.steps == 32
-    assert (first.path / "best.zip").is_file()
-    assert list(first.path.rglob("events.out.tfevents.*"))
-    second = session(resume=first.path / "latest.zip")
-    assert real_model.load(second.path / "latest.zip").num_timesteps == 64
-    last = session(watch=second.path / "best.zip")
-    assert last.episodes == 2
-    print("PASS: live mock PPO, updates, TensorBoard, checkpoints, resume and playback")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp, patch.object(ppo, "ROOT", Path(tmp)), \
+            patch("brotato_env.connect", mock_connection):
+        with patch.object(ppo, "PPO", short_model):
+            first = session()
+        assert first.steps == 32
+        assert (first.path / "best.zip").is_file()
+        assert list(first.path.rglob("events.out.tfevents.*"))
+        second = session(resume=first.path / "latest.zip")
+        assert real_model.load(second.path / "latest.zip").num_timesteps == 64
+        last = session(watch=second.path / "best.zip")
+        assert last.episodes == 2
+        print("PASS: live mock PPO, updates, TensorBoard, checkpoints, resume and playback")

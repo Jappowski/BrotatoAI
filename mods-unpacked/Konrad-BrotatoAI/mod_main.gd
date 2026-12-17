@@ -36,6 +36,9 @@ var authorized_arena = 0
 var training_profile = null
 var reset_pending = false
 var previous_speed = null
+var prior_ticks = 0
+var sample_ms = PERIOD_MS
+var sim_seconds = 0.0
 var training_error = ""
 var training_gold = 0
 var last_action_seq = 0
@@ -50,6 +53,8 @@ func end_hold():
 func restore_speed():
     if previous_speed != null:
         Engine.time_scale = previous_speed
+        Engine.iterations_per_second = prior_ticks
+        sample_ms = PERIOD_MS
         previous_speed = null
 
 func stop_training(reason = ""):
@@ -271,6 +276,8 @@ func available_player():
     return actor
 
 func _physics_process(_delta):
+    if not get_tree().paused:
+        sim_seconds += _delta
     if control_mode != "MANUAL":
         if OS.get_ticks_msec() >= expires or not is_instance_valid(controlled) or available_player() != controlled or controlled.get("_current_movement_behavior") != driver:
             release_control()
@@ -308,7 +315,7 @@ func apply_command(line, now):
     var speed = 1.0
     if fields.size() == 5 and fields[1] == "AI" and training and fields[4].is_valid_float():
         speed = float(fields[4])
-        if not (speed >= 1.0 and speed <= 3.0):
+        if not (speed >= 1.0 and speed <= 10.0):
             release_control()
             return
     elif fields.size() != 4:
@@ -352,7 +359,13 @@ func apply_command(line, now):
     if training and fields.size() == 5:
         if previous_speed == null:
             previous_speed = Engine.time_scale
-        Engine.time_scale = speed
+            prior_ticks = Engine.iterations_per_second
+        if Engine.time_scale != speed:
+            # Above 2x, target the same simulated physics step and observation interval as at 2x.
+            var factor = max(1.0, speed / 2.0)
+            Engine.iterations_per_second = int(round(prior_ticks * factor))
+            sample_ms = int(round(PERIOD_MS / factor))
+            Engine.time_scale = speed
     else:
         restore_speed()
     driver.direction = Vector2(x, y).clamped(1.0)
@@ -421,7 +434,11 @@ func _process(_delta):
     if pending.size() == 0:
         if now < next_frame:
             return
-        next_frame = now + (250 if hold_until != 0 else PERIOD_MS)
+        var interval = 250 if hold_until != 0 else sample_ms
+        if interval < PERIOD_MS and now - next_frame < interval:
+            next_frame += interval
+        else:
+            next_frame = now + interval
         sequence += 1
         pending = (JSON.print(snapshot(now)) + "\n").to_utf8()
     # Keep a partial line intact. Skip samples while the receiver is slow.
@@ -443,6 +460,9 @@ func units(source):
         if actor.is_queued_for_deletion() or actor.get("dead") == true:
             continue
         var row = motion(actor, actor.get("linear_velocity"))
+        var kind = actor.get("enemy_id")
+        if typeof(kind) == TYPE_STRING and not kind.empty():
+            row.kind = kind
         var stats = actor.get("current_stats")
         var maximum = actor.get("max_stats")
         row.hp = stats.get("health") if stats != null else null
@@ -465,6 +485,9 @@ func snapshot(now):
     data.run_lost = run_lost
     data.run_won = run_won
     data.events = events
+    data.sim_seconds = sim_seconds
+    data.physics_hz = Engine.iterations_per_second
+    data.trees = []
     data.projectiles = []
     data.healing = []
     data.materials = []
@@ -517,6 +540,13 @@ func snapshot(now):
             if pickup.get("consumable_data") != null and pickup.has_method("has_healing_effect") and pickup.has_healing_effect():
                 var pos = pickup.global_position
                 data.healing.append({"id": pickup.get_instance_id(), "x": pos.x, "y": pos.y})
+    var neutrals = spawner.get("neutrals")
+    if typeof(neutrals) == TYPE_ARRAY:
+        for neutral in neutrals:
+            if not is_instance_valid(neutral) or not (neutral is Node2D):
+                continue
+            if neutral.filename.get_file() == "tree.tscn" or neutral.name.to_lower().begins_with("tree"):
+                data.trees += units([neutral])
     data.players = units(players)
     data.enemies = units(enemies)
     data.state = "wave" if data.players.size() > 0 else "waiting"

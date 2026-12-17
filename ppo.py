@@ -15,7 +15,8 @@ import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.callbacks import BaseCallback
 
-from brotato_env import BrotatoEnv, observe
+from brotato_env import BrotatoEnv, LEGACY, RICH
+from motion import Motion
 
 ROOT = Path("runs")
 SETUP = ("character", "weapon", "difficulty")
@@ -67,6 +68,11 @@ class Progress:
     def __init__(self, args):
         self.awake = Awake()
         self.offset = 0
+        self.features = RICH
+        self.updates = 0
+        self.motion = {}
+        self.source = "New"
+        self.checkpoint = 0
         self.goal = None
         self.stop = threading.Event()
         self.done = threading.Event()
@@ -89,6 +95,8 @@ class Progress:
             raise InterruptedError("Stop requested")
         if "ppo_hold" not in row:
             raise RuntimeError("Install mod 0.5.0 and restart Brotato.")
+        if self.features == RICH and "trees" not in row:
+            raise RuntimeError("Update the mod to 0.6.0 and restart Brotato.")
         if row.get("training"):
             self.awake.begin()
         if not row.get("training"):
@@ -100,13 +108,15 @@ class Progress:
 
 class LiveEnv(BrotatoEnv):
     def __init__(self, progress, log):
-        super().__init__(progress.speed, progress.receive, progress.stop)
+        super().__init__(progress.speed, progress.receive, progress.stop, progress.features)
         self.progress = progress
         self.log = log
 
     def reset(self, **kwargs):
         obs, info = super().reset(**kwargs)
         p = self.progress
+        self.motion = Motion(info["frame"])
+        p.motion = {}
         p.score = 0
         p.action = (0, 0)
         if p.episodes == 0:
@@ -117,12 +127,15 @@ class LiveEnv(BrotatoEnv):
         p = self.progress
         p.action = tuple(map(float, action))
         obs, score, ended, truncated, info = super().step(action)
+        self.motion.update(info["frame"], p.action)
+        p.motion = self.motion.summary()
         p.steps += 1
         p.score += score
         if ended:
             p.episodes += 1
             p.history = (*p.history[-49:], p.score)
             record = {k: info["frame"].get(k) for k in (*SETUP, "gold", "damage_taken", "kills", "deaths")}
+            record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
             record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
                           speed=p.speed, reward=round(p.score, 4))
             print(json.dumps(record), file=self.log, flush=True)
@@ -170,8 +183,9 @@ class Updates(BaseCallback):
             if self.num_timesteps // 5000 != self.last_bucket:
                 save(self.model, self.folder, f"step-{self.num_timesteps}.zip")
             row = self.live.session.hold(False)
-            self.model._last_obs[0] = observe(row)
+            self.model._last_obs[0] = self.live.encode(row)
             self.held = False
+        self.live.progress.updates = self.model._n_updates // self.model.n_epochs
         self.last_bucket = self.num_timesteps // 5000
 
 
@@ -181,11 +195,20 @@ def execute(args, progress):
     directory.mkdir(parents=True)
     progress.path = directory
     print("Session:", directory.resolve())
+    source = args.resume or args.watch
+    tb = str(directory / "tensorboard")
+    model = None
+    if source:
+        model = PPO.load(source, device="cpu", tensorboard_log=tb)
+        progress.features = model.observation_space.shape[0]
+        if progress.features not in (LEGACY, RICH):
+            raise ValueError("Unsupported observation format")
+        progress.updates = model._n_updates // model.n_epochs
+        progress.checkpoint = model.num_timesteps
+        progress.source = Path(source).stem
     with (directory / "episodes.jsonl").open("x", encoding="utf-8") as log, LiveEnv(progress, log) as env:
-        tb = str(directory / "tensorboard")
-        source = args.resume or args.watch
-        if source:
-            model = PPO.load(source, env=env, device="cpu", tensorboard_log=tb)
+        if model is not None:
+            model.set_env(env)
         else:
             model = PPO("MlpPolicy", env, device="cpu", n_steps=500, batch_size=50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
@@ -194,7 +217,7 @@ def execute(args, progress):
             progress.goal = progress.offset + args.steps
             progress.target = progress.goal
             (directory / "session.json").write_text(json.dumps({
-                "goal": progress.goal, "speed": args.speed, "start": progress.offset,
+                "goal": progress.goal, "speed": args.speed, "start": progress.offset, "inputs": progress.features,
                 "source": str(source) if source else None
             }, indent=2), encoding="utf-8")
         progress.status = "Waiting for Brotato"
@@ -210,6 +233,7 @@ def execute(args, progress):
             else:
                 model.learn(args.steps, callback=Updates(env, directory),
                             reset_num_timesteps=not args.resume)
+                progress.updates = model._n_updates // model.n_epochs
         finally:
             env.close()
             if not args.watch and progress.steps:
@@ -254,8 +278,8 @@ def main():
     parser.add_argument("--speed", type=float, default=2)
     parser.add_argument("--no-view", action="store_true")
     args = parser.parse_args()
-    if args.steps <= 0 or args.episodes <= 0 or not 1 <= args.speed <= 3:
-        parser.error("Choose positive counts and a speed from 1 to 3.")
+    if args.steps <= 0 or args.episodes <= 0 or not 1 <= args.speed <= 10:
+        parser.error("Choose positive counts and a speed from 1 to 10.")
     if args.recover:
         try:
             args = recover(args)

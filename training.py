@@ -30,8 +30,8 @@ def reward(before, after):
 
 class Episodes:
     def __init__(self, game, speed=1):
-        if not 1 <= speed <= 3:
-            raise ValueError("Speed must be between 1 and 3.")
+        if not 1 <= speed <= 10:
+            raise ValueError("Speed must be between 1 and 10.")
         self.game = game
         self.stream = game.states()
         self.speed = speed

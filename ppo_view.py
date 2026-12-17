@@ -5,6 +5,8 @@ from visualizer import Monitor, projection, BG, PANEL, GRID, INK, MUTED, MINT, G
 
 
 class TrainingMonitor(Monitor):
+    map_offset = 86
+
     def __init__(self, root, progress, restart=None):
         self.restart = restart
         super().__init__(root, progress)
@@ -98,8 +100,23 @@ class TrainingMonitor(Monitor):
                               bg=MINT if done else RED)
         self.label(left+105, h-36, "Close window to exit" if done else "Awake  /  Ctrl+Shift+K" if p.awake.active else "Ctrl+Shift+K in game",
                    MUTED, 9, anchor="center")
-        if data.get("mode") == "AI":
-            self.label(32, 69, "White arrow = PPO action", INK, 9)
+        c.create_rectangle(22, 65, side-18, 147, fill=PANEL, outline=GRID)
+        metrics = p.motion
+        rate = metrics.get("decisions_per_game_second")
+        wall = metrics.get("wall_pct")
+        columns = [("PPO UPDATE", f"{p.updates:,}"),
+                   ("INPUTS", f"{p.features}"),
+                   ("ACTIONS / GAME S", f"{rate:.1f}" if rate is not None else "-"),
+                   ("NEAR WALL", f"{wall:.1f}%" if wall is not None else "-"),
+                   ("REVERSALS", str(metrics.get("reversals", 0)))]
+        for i, (name, value) in enumerate(columns):
+            x = 35 + (side-50) * i/5
+            self.label(x, 81, name, MUTED, 8, True)
+            self.label(x, 103, value, GOLD if i == 2 and rate and rate < 6 else INK, 12, True)
+        kinds = metrics.get("enemy_types", {})
+        mix = ", ".join(f"{kind} x{n}" for kind, n in sorted(kinds.items(), key=lambda pair: -pair[1])[:3])
+        self.label(35, 131, f"{p.source}   /   {p.checkpoint:,} initial steps   /   {mix or 'Waiting for enemies'}"[:86], BLUE, 9)
+
         if done and p.error:
             c.create_rectangle(26, 66, side-25, 115, fill=PANEL, outline=GRID)
             self.label(40, 90, p.error[:74], GOLD, 10, True)
@@ -113,7 +130,8 @@ class TrainingMonitor(Monitor):
             return
         x, y = player["x"], player["y"]
         bounds = data.get("bounds") or [x-1000, y-1000, x+1000, y+1000]
-        u, v = projection(bounds, width-24, height-24)(x, y)
+        u, v = projection(bounds, width-24, height-24-self.map_offset)(x, y)
+        v += self.map_offset
         dx, dy = self.feed.action
         if abs(dx) + abs(dy) < 0.001:
             return

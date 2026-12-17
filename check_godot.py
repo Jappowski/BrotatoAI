@@ -24,6 +24,8 @@ def check(client):
     assert len(first["projectiles"]) == 1 and first["projectiles"][0]["vx"] == -60
     assert len(first["healing"]) == 1 and first["healing"][0]["y"] == 51
     assert first["enemies"][0]["vy"] == -40
+    assert first["enemies"][0]["kind"] == "test_foe"
+    assert len(first["trees"]) == 1 and first["trees"][0]["hp"] == 18
     player = first["players"][0]
     assert first["materials"] == [{"x": 30, "y": 40}]
     assert (player["hp"], player["max_hp"]) == (18, 25)
@@ -136,7 +138,8 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
             assert not initial["training"]
             conn.sendall(f"RESET|{initial['arena_id']}|{initial['ms']}\n".encode())
             assert next(episodes.stream)["arena_id"] == initial["arena_id"]
-            for expected in ("cleared", "death", "cleared"):
+            for rate, expected in [(2, "cleared"), (2, "death"), (10, "cleared")]:
+                episodes.speed = rate
                 row = episodes.reset()
                 assert row["character"] == "test_character" and row["gold"] == 4
                 assert episodes.hold(True)["paused"]
@@ -148,7 +151,10 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
                 while not result:
                     row, score, result = episodes.step((1, 0))
                     speeds.append(row["speed"])
-                assert result == expected and 2 in speeds and speeds[-1] == 1, (result, speeds)
+                    if row["speed"] == 10:
+                        assert row["physics_hz"] == initial["physics_hz"] * 5
+                assert result == expected and rate in speeds and speeds[-1] == 1, (result, speeds)
+            assert row["physics_hz"] == initial["physics_hz"]
             game.manual()
             assert not next(episodes.stream)["training"]
         print("PASS: arming, three resets, loadout, death, clear and speed restoration")

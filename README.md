@@ -1,4 +1,4 @@
-# BrotatoAI 0.5.0
+# BrotatoAI 0.6.0
 
 BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs steer a single player. First-wave training restarts the current run and uses the game's normal save routines.
 
@@ -32,6 +32,29 @@ From the repository folder on Windows, run these commands once. The existing loc
 4. **Stop and save** ends the session and writes the latest policy if any steps ran. **Ctrl+Shift+K** locks manual control in Brotato. The game can continue after Python stops. If the monitor says **Stopped**, check the error in the window and use **Resume session** after correcting the cause.
 
 The white arrow shows the selected action. Colored arrows show measured motion. The chart plots the last 50 completed rewards. The gold line is the mean from local rule-based runs matching character, weapon, difficulty and speed. **No data** means there is no matching baseline. To collect one, stop PPO and run `python training.py --episodes 10 --speed 2` separately. Matching loadout and speed do not guarantee identical random waves or other game settings.
+
+### Reading the agent diagnostics
+
+**PPO update** counts completed policy optimization cycles, derived from the saved optimizer epoch count and epochs per rollout. A replay keeps this number fixed. **Inputs** identifies the network format. The header shows the source checkpoint, its original training steps, and up to three frequent enemy kinds. Hover over an enemy to inspect its kind and HP. Green triangles indicate live trees.
+
+| Metric | Measurement |
+| --- | --- |
+| Actions / game s | Acknowledged steps divided by elapsed simulated physics time |
+| Near wall | Percentage of measured game time with the player center within 100 world units of any wall. Missing bounds produce no reading. |
+| Reversals | Changes greater than 120 degrees between successive commands of magnitude at least 0.2 |
+| Enemy types | First sightings by instance ID during the episode. Reused instances can undercount spawns. |
+
+Episode logs include these metrics, total observed travel distance, the input count and update number. They do not change the reward. A sharp turn can be useful when dodging.
+
+### Simulation speed and parallelism
+
+The default is 2x. Above 2x the mod scales physics ticks and requests more frequent telemetry to target roughly ten decisions per simulated second. The engine frame rate, controller latency and CPU load limit actual throughput. Compare measured decisions per game second, wave outcomes and real elapsed time before increasing speed. The 10x setting is experimental. It does not guarantee ten times as many samples per second.
+
+To test a single PPO model collecting from two separate mock Godot processes at 2x, use the following command. The processes have independent ports and temporary directories. The test synchronizes both during policy updates and verifies each contributes 32 samples.
+
+    .venv\Scripts\python.exe -B check_parallel.py "C:\Tools\Godot_v3.6.1-stable_win64.exe"
+
+This is an isolated integration test. Live training still uses one Brotato process. Do not start simultaneous game processes sharing profile files, settings or the telemetry port. A live parallel setup would require independent storage, transport and a check of Steam launch behavior.
 
 ### Background training and recovery
 
@@ -77,7 +100,7 @@ The test uses short rollouts and temporary files. It does not train a usable Bro
 
 **Ctrl+Shift+K** stops control and locks it until reconnect. Ctrl+C closes the Python controller. A pause or stale command interrupts the experiment. Keep the game focused. No shop automation or subsequent waves are included in this stage.
 
-The default launcher runs the existing rule-based bot for three episodes at normal speed. It requires no additional packages and writes one record per completed episode to `runs/wave1-*.jsonl`. To change the count and speed, run `python training.py --episodes 10 --speed 2` after installing the mod. Speed accepts 1 through 3. Increasing speed changes the number of decisions per simulated second. The engine's original time scale is restored when remote control ends.
+The default launcher runs the existing rule-based bot for three episodes at normal speed. It requires no additional packages and writes one record per completed episode to `runs/wave1-*.jsonl`. To change the count and speed, run `python training.py --episodes 10 --speed 2` after installing the mod. Speed accepts 1 through 10. Values above 2 are experimental. Increasing speed changes the number of decisions per simulated second. The engine's original time scale is restored when remote control ends.
 
 ### Gymnasium adapter
 
@@ -94,7 +117,11 @@ with BrotatoEnv(game_speed=1) as env:
             break
 ```
 
-The observation has 167 float32 values clipped to [-1, 1]. Seven values describe health fraction, remaining time, gold and four wall distances. For the nearest 12 enemies, 12 shots, 6 materials and 2 healing items, five values encode presence, relative X/Y and velocity X/Y. Missing entities use zero padding. The action is a two-dimensional movement vector. The raw sample is in `info["frame"]`.
+The legacy observation has 167 float32 values clipped to [-1, 1]. Seven values describe health fraction, remaining time, gold and four wall distances. For the nearest 12 enemies, 12 shots, 6 materials and 2 healing items, five values encode presence, relative X/Y and velocity X/Y. Missing entities use zero padding. The action is a two-dimensional movement vector. The raw sample is in `info["frame"]`.
+
+New PPO sessions use 391 values. They retain the first 167 and append 16 signed bits of a stable BLAKE2s identifier plus health fraction for each of the 12 nearest enemies, presence, relative X/Y and health fraction for four trees, player velocity X/Y, and the previous action. Type codes convey identity and can collide. They contain no hand-authored behavior rules. Missing kinds use all zeros. The standalone Gymnasium class still defaults to the legacy format. Pass `size=RICH` from `brotato_env` to opt in.
+
+Loading a checkpoint automatically selects its original observation size. Resuming a 167-input policy keeps that architecture. Trees and enemy types remain visible on the monitor for those policies. Start a fresh session to train with the new inputs.
 
 The initial reward adds 0.1 per elapsed game second, 0.25 per net gold gained and 0.1 per kill, subtracts damage taken, and adds 10 for clearing the wave or subtracts 10 for dying. Net gold can include spending and passive income. The controller waits for action acknowledgement or a terminal event. This is a real-time simulation. Python seeds do not seed Brotato, and a slow learner may exceed the 300 ms command deadline. A lost connection or an unexpected loadout raises an error. No neural network weights are trained by the baseline.
 
@@ -163,6 +190,8 @@ The mod connects to TCP port 27841 on 127.0.0.1 and sends up to 20 newline-delim
 | `character`, `weapon`, `difficulty`, `gold` | Starting selections and latest sampled balance when available |
 | `arena_id` | Instance ID of the latest arena. Counters reset on a new arena. |
 | `vx`, `vy` | Velocity components in world units per second on players, enemies and shots. Positive Y points down. Use hypot(vx, vy) for speed and atan2(vy, vx) for heading. |
+| `trees`, `enemies[].kind` | Living tree positions and health, and per-enemy game type IDs when available |
+| `physics_hz`, `sim_seconds` | Configured physics ticks per second and accumulated unpaused simulation time |
 | `projectiles` | Visible enemy projectiles with an ID, position and velocity. Disabled shots are excluded. |
 | `healing` | IDs and positions of consumables with a healing effect. Actual healing depends on the character. |
 | `damage_taken`, `kills`, `deaths` | Wave totals across players. Damage sums positive hit values excluding dodges and protected hits. Kills count enemy deaths credited to players outside cleanup. |

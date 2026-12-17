@@ -14,7 +14,7 @@ INK, MUTED = "#f1f6fc", "#a0b4ca"
 MINT, RED, BLUE, GOLD, PINK = "#54e1b5", "#ff7179", "#76c6ff", "#ffce66", "#ee99ff"
 LAYERS = [("players", "Player", MINT), ("enemies", "Enemies", RED),
           ("projectiles", "Shots", GOLD), ("materials", "Materials", BLUE),
-          ("healing", "Healing", PINK)]
+          ("healing", "Healing", PINK), ("trees", "Trees", "#b8e566")]
 
 
 def phase(data):
@@ -109,6 +109,9 @@ class Monitor:
         root.configure(bg=BG)
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+        self.pointer = None
+        self.canvas.bind("<Motion>", self.hover)
+        self.canvas.bind("<Leave>", lambda _: self.hover(None))
         self.vectors = tk.BooleanVar(value=True)
         self.toggle = tk.Checkbutton(root, text="Motion vectors", variable=self.vectors,
                                      bg=BG, fg=INK, selectcolor=PANEL, activebackground=BG,
@@ -120,6 +123,10 @@ class Monitor:
         self.last = None
         self.displayed = None
         self.tick()
+
+    def hover(self, event):
+        self.pointer = (event.x, event.y) if event else None
+        self.last = None
 
     def control(self):
         self.feed.request = None if self.feed.request else self.displayed
@@ -168,7 +175,7 @@ class Monitor:
         if maximum and hp:
             c.create_rectangle(left, 180, left+210*max(0, min(1, hp/maximum)), 187, fill=MINT, outline="")
         for i, (name, title, color) in enumerate(LAYERS[1:]):
-            y = 214+i*26
+            y = 207+i*22
             self.marker(name, left+5, y, color)
             self.label(left+21, y, title, MUTED)
             self.label(w-34, y, str(len(data.get(name, []))), INK, 11, True, "e")
@@ -213,13 +220,16 @@ class Monitor:
         self.label(side+121, h-36, hint, MUTED, 9, anchor="center")
         self.map(side-40, h-138, data, p)
         for i, (name, title, color) in enumerate(LAYERS):
-            x = 26+i*(side-40)/5
+            x = 26+i*(side-40)/len(LAYERS)
             self.marker(name, x, h-39, color)
             self.label(x+13, h-39, title, MUTED, 9)
 
     def marker(self, name, x, y, color):
         c = self.canvas
-        if name == "healing":
+        if name == "trees":
+            c.create_line(x, y, x, y+7, fill=color, width=2)
+            c.create_polygon(x, y-7, x-6, y+7, x+6, y+7, fill=color)
+        elif name == "healing":
             c.create_line(x-5, y, x+5, y, width=3, fill=color)
             c.create_line(x, y-5, x, y+5, width=3, fill=color)
         elif name == "materials":
@@ -236,11 +246,12 @@ class Monitor:
         if not bounds:
             x, y = player.get("x", 0), player.get("y", 0)
             bounds = [x-1000, y-1000, x+1000, y+1000]
-        project = projection(bounds, width-24, height-24)
+        offset = getattr(self, "map_offset", 0)
+        project = projection(bounds, width-24, height-24-offset)
 
         def at(x, y):
             a, b = project(x, y)
-            return a+32, b+77
+            return a+32, b+77+offset
 
         x0, y0 = at(*bounds[:2])
         x1, y1 = at(*bounds[2:])
@@ -260,6 +271,7 @@ class Monitor:
             return
         if not data.get("bounds"):
             self.label(x0+10, y0+15, "LOCAL VIEW", MUTED, 9)
+        hover = None
         for name, _, color in reversed(LAYERS):
             for item in data.get(name, []):
                 x, y = at(item["x"], item["y"])
@@ -271,6 +283,15 @@ class Monitor:
                     c.create_line(x, y, min(x1, max(x0, a)), min(y1, max(y0, b)),
                                   fill=color, arrow="last", arrowshape=(5, 6, 2))
                 self.marker(name, x, y, color)
+                if self.pointer and name == "enemies" and math.dist(self.pointer, (x, y)) <= 10:
+                    hover = (x, y, item)
+        if hover:
+            x, y, item = hover
+            text = f"{item.get('kind') or 'Unknown'}   HP {item.get('hp', '?')}"
+            x = max(135, min(x, width-95))
+            y = max(y0+17, y-23)
+            c.create_rectangle(x-108, y-14, x+108, y+14, outline=RED, fill=PANEL)
+            self.label(x, y, text[:29], INK, 10, True, "center")
 
 
 def main():
