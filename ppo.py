@@ -98,7 +98,11 @@ class Progress:
                 raise RuntimeError("Weapon telemetry unavailable. Check the arena log.")
             if row.get("dashboard_worker") != self.job["index"]:
                 raise RuntimeError("Unexpected client on the dashboard port.")
-            if not row.get("training") and time.monotonic() > self.job["deadline"]:
+            if row.get("training_error"):
+                raise RuntimeError(row["training_error"])
+            if row.get("training"):
+                self.job["armed"] = True
+            if not self.job.get("armed") and time.monotonic() > self.job["deadline"]:
                 raise RuntimeError("Game startup timed out. Check the isolated game log.")
         if self.stop.is_set():
             raise InterruptedError("Stop requested")

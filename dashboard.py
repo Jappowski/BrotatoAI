@@ -1,6 +1,8 @@
 """Single-window setup and live maps for isolated training arenas."""
 import argparse
 import functools
+import json
+import zipfile
 from pathlib import Path
 import math
 import secrets
@@ -89,6 +91,39 @@ def loadout(character, weapon, danger):
         raise ValueError("Invalid starting setup")
     return ("character_" + character.lower().replace("-", "_"),
             "weapon_" + weapon.lower().replace(" ", "_") + "_1", danger)
+
+
+def unfinished(path):
+    """Read metadata only. Never load a model until the user starts training."""
+    if not path or path.name != "latest.zip" or path.parent.parent.name != "parallel":
+        return None
+    try:
+        folder = path.parent
+        config = json.loads((folder / "session.json").read_text())
+        with zipfile.ZipFile(path) as archive:
+            saved = int(json.loads(archive.read("data"))["num_timesteps"])
+            if saved >= config["goal"] or archive.testzip() is not None:
+                return None
+        setup = tuple(config["loadout"])
+        workers, waves = int(config["workers"]), int(config["waves"])
+        if workers not in range(1, 5) or waves not in range(1, 6) or setup[2] not in range(6):
+            return None
+        character, weapon = next((c, w) for c in LOADOUTS for w in LOADOUTS[c]
+                                 if loadout(c, w, setup[2]) == setup)
+        speed = config["speed"]
+        log = folder / "speed.jsonl"
+        if log.exists():
+            for line in log.read_text().splitlines():
+                try:
+                    speed = json.loads(line)["speed"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+        if speed not in SPEEDS:
+            return None
+        return argparse.Namespace(setup=setup, workers=workers, waves=waves, speed=speed,
+                                  saved=saved, target=config["goal"], character=character, weapon=weapon)
+    except (OSError, KeyError, ValueError, TypeError, IndexError, StopIteration, zipfile.BadZipFile):
+        return None
 
 
 def cells(count, width, height):
@@ -181,6 +216,12 @@ class Dashboard:
         self.model.place_configure(y=17, height=34)
         self.model.bind("<<ComboboxSelected>>", self.model_changed)
         self.select(4)
+        latest = next(((name, path) for name, path in self.choices.items()
+                       if path and path.name == "latest.zip" and path.parent.parent.name == "parallel"), None)
+        if latest and unfinished(latest[1]):
+            self.model.set(latest[0])
+            self.model_changed()
+            self.restore_settings(self.recovery)
         self.tick()
 
     def button(self, text, action, color, fg):
@@ -195,8 +236,27 @@ class Dashboard:
         self.settings.append(box)
         return box
 
+    def restore_settings(self, config):
+        self.select(config.workers)
+        self.waves.set(str(config.waves))
+        self.character.set(config.character)
+        self.on_character(None)
+        self.weapon.set(config.weapon)
+        self.danger.set(str(config.setup[2]))
+        self.slider.set(SPEEDS.index(config.speed))
+        self.tempo[0] = config.speed
+
     def model_changed(self, _event=None):
         self.start_btn.configure(text="Start fresh" if self.model.get() == FRESH else "Continue training")
+        path = self.choices.get(self.model.get())
+        self.recovery = unfinished(path)
+        self.checkpoint = path if self.recovery else None
+        self.resume_btn.place_forget()
+        if self.recovery:
+            r = self.recovery
+            self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
+            self.note.set(f"Incomplete session  /  {r.saved:,} of {r.target:,} saved. Resume restores settings and runs {r.target-r.saved:,} remaining steps.")
+            return
         if "167 inputs" in self.model.get() or "391 inputs" in self.model.get():
             self.note.set(f"Continue with {ARMED} inputs. New connections start at zero. The source checkpoint stays intact.")
         else:
@@ -237,21 +297,12 @@ class Dashboard:
         setup = loadout(self.character.get(), self.weapon.get(), int(self.danger.get()))
         steps = int(self.steps.get().replace(",", ""))
         if checkpoint:
-            from ppo import checkpoint_steps
-            steps = max(1, self.saved_target - checkpoint_steps(checkpoint))
-        if checkpoint:
-            setup = self.args.setup
-            self.waves.set(str(self.args.waves))
-            self.select(self.args.workers)
-            self.character.set(self.last_choices[0])
-            self.on_character(None)
-            self.weapon.set(self.last_choices[1])
-            self.danger.set(self.last_choices[2])
-        if not checkpoint:
-            checkpoint = self.choices[self.model.get()]
+            config = self.recovery
+            self.restore_settings(config)
+            steps = config.target - config.saved
+            setup = config.setup
         else:
-            self.model.set(next(name for name, path in self.choices.items() if path == checkpoint))
-        self.last_choices = (self.character.get(),self.weapon.get(),self.danger.get())
+            checkpoint = self.choices[self.model.get()]
         self.args = argparse.Namespace(workers=self.count.get(), setup=setup, resume=checkpoint,
                                        speed=self.tempo[0], waves=int(self.waves.get()), steps=steps, watch=None)
         self.views = make_views(self.args)
@@ -278,11 +329,9 @@ class Dashboard:
         self.model.set(label if label in self.choices else FRESH)
         self.start_btn.configure(state="normal", bg=MINT)
         self.model_changed()
-        self.note.set(p.error or (p.status + "  /  " + str(p.path)))
-        if p.path and (p.path/"latest.zip").is_file() and p.offset+getattr(p, "total_steps", 0) < p.target:
-            self.saved_target = p.target
-            self.checkpoint = p.path/"latest.zip"
-            self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
+        saved = f"{p.saved:,} of {p.target:,} saved" if p.saved is not None else "No new checkpoint"
+        hint = "  /  Resume to finish" if self.checkpoint else ""
+        self.note.set(f"{p.status}  /  {saved}{hint}  /  {p.error or p.path}")
         self.thread = None
 
     def close(self):
@@ -367,7 +416,14 @@ class Dashboard:
             self.label(475, 172, "Experimental" if speed > 3 else "All workers", GOLD if speed > 3 else MUTED)
             if self.views:
                 p = self.views[0]
-                self.label(w-152, 172, f"PPO {p.updates}    /    {p.offset+getattr(p,'total_steps',0):,} of {p.target:,}", INK, 10, True, "e")
+                if self.thread:
+                    text = f"PPO {p.updates}    /    {p.offset+getattr(p,'total_steps',0):,} of {p.target:,}"
+                    color = INK
+                else:
+                    progress = f"{p.saved:,} / {p.target:,}" if p.saved is not None else "No new save"
+                    text = f"{p.status.upper()}   {progress}"
+                    color = MINT if p.status == "Finished" else RED
+                self.label(w-130, 172, text, color, 10, True, "e")
             chart_width = min(300, int(w*0.215))
             self.chart(w-chart_width-24, 203, chart_width, h-285)
             for i, (x, y, cw, ch) in enumerate(cells(self.count.get(), w-60-chart_width, h-285)):

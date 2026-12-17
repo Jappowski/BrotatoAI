@@ -10,6 +10,29 @@ import zipfile
 from awake import Awake, CONTINUOUS, DISPLAY_REQUIRED, SYSTEM_REQUIRED
 
 
+class DashboardRecoveryTests(unittest.TestCase):
+    def test_resume_only_incomplete_sessions(self):
+        from dashboard import unfinished
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root) / "parallel" / "session"
+            directory.mkdir(parents=True)
+            path = directory / "latest.zip"
+            config = dict(speed=2, goal=215000, workers=4, waves=5,
+                          loadout=["character_well_rounded", "weapon_smg_1", 3])
+            (directory / "session.json").write_text(json.dumps(config))
+            (directory / "speed.jsonl").write_text('{"speed": 3}\n{')
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("data", json.dumps({"num_timesteps": 209305}))
+            result = unfinished(path)
+            self.assertEqual((result.speed, result.character, result.weapon), (3, "Well-Rounded", "SMG"))
+            self.assertEqual(result.target - result.saved, 5695)
+            config["goal"] = 209305
+            (directory / "session.json").write_text(json.dumps(config))
+            self.assertIsNone(unfinished(path))
+            path.write_bytes(b"partial")
+            self.assertIsNone(unfinished(path))
+
+
 class PowerTests(unittest.TestCase):
     def test_scoped_windows_request(self):
         with patch("awake.ctypes.WinDLL", create=True) as dll, patch("awake.os.name", "nt"):
@@ -28,6 +51,23 @@ class PowerTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("stable_baselines3"), "Optional PPO dependencies")
 class RecoveryTests(unittest.TestCase):
+    def test_interruption_report(self):
+        import parallel
+        def fail(args, views, folder):
+            folder.mkdir()
+            views[0].path = folder
+            raise RuntimeError("Arena 2: lost connection")
+        args = argparse.Namespace(speed=3, steps=5695, watch=None)
+        with tempfile.TemporaryDirectory() as root, patch.object(parallel, "ROOT", Path(root)), \
+                patch.object(parallel, "train", side_effect=fail), patch("traceback.print_exc"):
+            views = parallel.make_views(args)
+            parallel.worker(args, views)
+            report = json.loads((views[0].path / "result.json").read_text())
+            self.assertEqual(report["status"], "Interrupted")
+            self.assertIn("lost connection", report["traceback"])
+            self.assertIsNone(report["saved"])
+            self.assertTrue(all(v.done.is_set() for v in views))
+
     def test_recover_remaining_steps(self):
         import ppo
         args = argparse.Namespace(speed=2, steps=100000)

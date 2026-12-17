@@ -64,5 +64,9 @@ class ArenaRolloutTests(unittest.TestCase):
                 self.assertFalse(env.pending[0].done())
                 self.assertEqual(model.num_timesteps, 8)
                 self.assertEqual(buffer.rewards.sum(), 17)
+                model._total_timesteps = 11
+                self.assertTrue(ArenaPPO.collect_rollouts(model, env, Mock(), buffer, 4))
+                self.assertEqual(model.num_timesteps, 11)
+                self.assertEqual(buffer.rewards.size, 3)
             finally:
                 leave_shop.set()

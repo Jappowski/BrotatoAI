@@ -57,14 +57,25 @@ class ArenaPPO(PPO):
     @torch.no_grad()
     def collect_rollouts(self, env, callback, rollout_buffer, n_rollout_steps):
         self.policy.set_training_mode(False)
+        # A resumed session can end between ordinary rollout boundaries.
+        capacity = n_rollout_steps * env.num_envs
+        remaining = min(capacity, getattr(self, "_total_timesteps", self.num_timesteps + capacity) - self.num_timesteps)
+        rollout_buffer.n_envs = 1 if remaining < capacity else env.num_envs
+        rollout_buffer.buffer_size = remaining // rollout_buffer.n_envs
         rollout_buffer.reset()
         callback.on_rollout_start()
         paths = [[] for _ in env.envs]
-        remaining = n_rollout_steps * env.num_envs
         pending = env.pending
 
         def submit(i, fn, *args):
-            return env.threads[i].submit(fn, env.envs[i], *args)
+            def run():
+                try:
+                    return fn(env.envs[i], *args)
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    raise RuntimeError(f"Arena {i+1}: {exc}") from exc
+            return env.threads[i].submit(run)
 
         def finish(i):
             env.completed_wave(i)

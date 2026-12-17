@@ -305,18 +305,47 @@ def train(args, views, folder):
 
 def worker(args, views):
     folder = ROOT / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    reason = None
+    trace = None
     try:
         train(args, views, folder)
-        status = "Stopped" if views[0].stop.is_set() else "Finished"
-    except (InterruptedError, KeyboardInterrupt):
-        status = "Stopped"
+    except (InterruptedError, KeyboardInterrupt) as exc:
+        reason = str(exc) or "Interrupted"
     except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        trace = traceback.format_exc()
         traceback.print_exc()
-        status = "Stopped - see console"
-        for p in views:
-            p.error = str(exc)
+    first = views[0]
+    saved = None
+    if (folder / "latest.zip").is_file():
+        try:
+            saved = checkpoint_steps(folder / "latest.zip")
+        except Exception as exc:
+            reason = f"Checkpoint verification failed: {exc}"
+            trace = traceback.format_exc()
+    if trace:
+        status = "Interrupted"
+    elif reason or first.stop.is_set():
+        status = "Stopped"
+    elif saved is None or saved < first.target:
+        status = "Interrupted"
+        reason = "The saved checkpoint did not reach the target."
+    else:
+        status = "Finished"
+    report = dict(status=status, saved=saved, target=first.target, reason=reason, traceback=trace,
+                  arenas=[dict(worker=i, steps=p.steps, phase=p.status,
+                               **{k: p.latest[1].get(k) for k in ("wave", "ms", "seq", "paused", "mode",
+                                   "training_error", "control_ready", "wave_ended", "ppo_hold")})
+                          for i, p in enumerate(views, 1) if p.latest])
+    if folder.is_dir():
+        try:
+            (folder / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        except OSError:
+            traceback.print_exc()
     for p in views:
+        p.saved = saved
         p.status = status
+        p.error = reason if status == "Interrupted" else None
         p.done.set()
 
 
