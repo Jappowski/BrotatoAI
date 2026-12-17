@@ -2,6 +2,7 @@
 import math
 from contextlib import contextmanager
 import socket
+import time
 
 from receiver import ADDRESS, frames
 
@@ -47,13 +48,17 @@ class Game:
 
 
 @contextmanager
-def connect(mode="REMOTE", stop=None, address=ADDRESS):
+def connect(mode="REMOTE", stop=None, address=ADDRESS, launch=None):
     with socket.socket() as server:
         server.bind(address)
         server.listen(1)
         print(f"{mode} | Waiting for Brotato on {address[1]}. Press Ctrl+Shift+K in the game to cancel.")
+        process = launch() if launch else None
+        deadline = time.monotonic() + 60
         server.settimeout(0.25)
         while True:
+            if process and (process.poll() is not None or time.monotonic() > deadline):
+                raise RuntimeError(f"Worker on port {address[1]} failed to connect. Check the game log.")
             if stop is not None and stop.is_set():
                 raise InterruptedError("Cancelled")
             try:

@@ -1,8 +1,10 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-python -B start.py --install-only && python -B visualizer.py
-if errorlevel 1 (
-    echo Press any key to close this window.
+if not exist ".venv\Scripts\python.exe" (
+    echo Create the training environment first. See README.md.
     pause >nul
     exit /b 1
 )
+".venv\Scripts\python.exe" -B dashboard.py
+if errorlevel 1 pause

@@ -73,9 +73,17 @@ class BrotatoEnv(gym.Env):
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         if self.connection is None:
-            context = connect("AI", self.stop, self.address) if self.address else connect("AI", self.stop)
+            if hasattr(self, "job"):
+                context = connect("AI", self.stop, self.address, self.job["launch"])
+            elif self.address:
+                context = connect("AI", self.stop, self.address)
+            else:
+                context = connect("AI", self.stop)
             game = context.__enter__()
             game.observer = self.observer
+            if hasattr(self, "job"):
+                game.dashboard = True
+                game.client.sendall(f"START|{self.job['key']}\n".encode("ascii"))
             self.connection = context
             self.session = Episodes(game, self.speed)
         frame = self.session.reset()

@@ -1,8 +1,22 @@
-# BrotatoAI 0.6.0
+# BrotatoAI | Training dashboard
 
 BrotatoAI streams player and enemy positions, health, and wave information to a local Python receiver. Start.cmd keeps manual control. Optional Python programs steer a single player. First-wave training restarts the current run and uses the game's normal save routines.
 
-## Quick start
+## Training dashboard
+
+Run **Visualizer.cmd** with Steam open. The dashboard uses the local training environment described under Setup. It does not need the normal game, the two legacy workers or a separate receiver. Close redundant game windows to free resources.
+
+1. Choose one to four workers. The preview resizes immediately. Four workers share one 2 by 2 grid.
+2. Select a character, one of its listed starting weapons, Danger 0 through 5 and a combined step budget. The five characters are Well-Rounded, Ranger, Brawler, Mage and Crazy. The weapon list follows the selection.
+3. Set the shared speed slider. Start at 2x. Click **Start training** to launch the selected number of dedicated clients and start a fresh first-wave PPO experiment. No in-game clicks or training shortcut are required. The dashboard sets the selected difficulty for the isolated experiment.
+4. Adjust speed while training. All workers apply the new value on the next batch of actions. The controller targets ten decisions per simulated second by changing telemetry cadence and scaling physics ticks above 2x. Check **Actions / game s** for actual throughput. Speeds above 3x are experimental.
+5. **Stop and save** releases the clients and saves a checkpoint if the model has collected steps. **Resume** uses the saved model, original loadout, worker count and remaining target in the same window. **New training** starts from scratch. **Ctrl+Shift+K** inside an arena interrupts the group. The optional **Live monitor** opens the separate manual receiver on the normal game port.
+
+Each map shows the shared policy's movement command in white. Hover over enemies to inspect types. Each worker tracks its own HP, gold, kills, local episode, reward and decision rate. The PPO update counter and total steps are shared. Budgets round up to complete rollouts (500 combined steps, or 510 with three workers).
+
+**Data and isolation.** Only the dedicated dashboard clients accept automatic start. The launcher creates their configuration under the installed game's BrotatoAI folder. They use `%APPDATA%\BrotatoAI\arena-01` through `arena-04` and loopback ports 27861 through 27864. Each start resets those arenas' in-game runs. Existing manual worker profiles use different directories. Steam account features, including achievements, may be shared. Training results stay under `runs/parallel/SESSION`. The session metadata records starting choices. The speed log records changes by combined step. Per-episode speed is the final applied value.
+
+## Quick start for manual telemetry
 
 You need Python 3.10 or later. The receiver uses only the standard library.
 
@@ -66,7 +80,7 @@ On Windows start Steam with an account that owns Brotato. The worker launcher us
 4. **Switch worker** changes which arena is displayed. The step total is combined, while episode counts, rewards and the map refer to the displayed worker. **Stop and save** ends the pair. **Ctrl+Shift+K** in either game interrupts training. The windows remain open.
 5. The shared model is saved under `runs/parallel/SESSION`. Each client writes a separate episode log. Resume from the monitor or run `TrainParallel.cmd --resume runs\parallel\SESSION\latest.zip --steps 10000`. The latter requests additional combined steps.
 
-The two clients step concurrently. During independent wave resets and policy updates the trainer pauses the other simulation. Fresh policies use 250 transitions per client per update. Throughput is limited by the slower client. Keep the same speed during comparison. The first live joint training run needs in-game confirmation even though both real Steam connections and mock joint training have been tested.
+The two clients step concurrently. During independent wave resets and policy updates the trainer pauses the other simulation. Fresh policies use 250 transitions per client per update. Throughput is limited by the slower client. Keep the same speed during comparison. A short dashboard test on four live clients verified automatic launch, one completed wave per client, restart and speed adjustment from 2x to 3x. Longer training and other speed settings still need evaluation.
 
 For a separate manual session, use `Worker.cmd 1` and `WorkerView.cmd 1` (or 2). The launcher creates a directory under `Brotato\BrotatoAI\worker-NN` containing a local mod copy, engine configuration, Steam app ID and a hard link to the original pack. Never edit the linked pack. After game or mod updates, close the workers and move stale launcher directories out of the installation before recreating them. This leaves their AppData profiles in place. Steam achievements and other account-level features may still be shared.
 
@@ -147,7 +161,7 @@ Automated tests cover simulated first-wave restarts, loadout preservation, speed
 
 ## Live arena monitor
 
-Close any other receiver, including `bot.py`. Run `Visualizer.cmd` to install the mod and open the monitor. Restart Brotato after updating the mod. For a custom game path, run `python start.py "D:\Games\Brotato" --install-only` and then `python visualizer.py`. The monitor uses Tkinter from the standard Windows Python distribution.
+Close any other receiver, including `bot.py`. Run `Start.cmd` once to install the normal mod, stop its receiver, then choose **Live monitor** inside `Visualizer.cmd`. Restart Brotato after updating the mod. For a custom game path, run `python start.py "D:\Games\Brotato" --install-only` and then `python visualizer.py`. The monitor uses Tkinter from the standard Windows Python distribution.
 
 The monitor starts in manual mode. During a single-player wave, press **Ctrl+Shift+B** in Brotato or click **Start bot for this wave** to use the same decision function as `bot.py`. Press **Ctrl+Shift+B** again or click **Stop bot** to regain control. **Starting** means the request is pending. **BOT** confirms that the game accepted control. The bot may stand still when no enemies or materials are present. If switching windows pauses Brotato, click **Start on resume** and resume the same wave. Press **Ctrl+Shift+K** in Brotato to lock manual control until you reconnect. Pausing an active bot, a new wave, player loss or a disconnected stream cancels the request. The emergency lock requires restarting the monitor before another bot request. F8 remains available to the game. The monitor and the console receiver share port 27841. Run one at a time.
 

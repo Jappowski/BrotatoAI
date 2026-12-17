@@ -1,4 +1,4 @@
-"""Two isolated local clients, one PPO policy. Never use the main game port."""
+"""Isolated local clients sharing one PPO policy. Never use the main game port."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
@@ -21,18 +21,23 @@ from ppo import LiveEnv, Progress, PPO, save, checkpoint_steps
 ROOT = Path("runs/parallel")
 
 
-class Pair(DummyVecEnv):
+class ArenaGroup(DummyVecEnv):
     """Use one persistent socket thread per game, including Windows power requests."""
     def __init__(self, views, logs):
         envs = [LiveEnv(p, log) for p, log in zip(views, logs)]
         for idx, env in enumerate(envs):
             env.address = ("127.0.0.1", 27842 + idx)
+            if hasattr(views[idx], "job"):
+                env.address = ("127.0.0.1", 27861 + idx)
+                env.job = views[idx].job
         super().__init__([lambda e=e: e for e in envs])
         self.threads = [ThreadPoolExecutor(1) for _ in envs]
         self.views = views
         self.stop = views[0].stop
         self.closed = False
         self.samples = 0
+        self.speed_log = None
+        self.previous_speed = None
         self.rollout = 0
         self.held = False
 
@@ -56,6 +61,8 @@ class Pair(DummyVecEnv):
 
         def prepare(i, env):
             _, info = env.reset(seed=self._seeds[i])
+            if hasattr(env, "job") and env.session.setup != env.job["setup"]:
+                raise RuntimeError(f"Worker {i+1} loaded {env.session.setup} instead of the selected setup.")
             self.reset_infos[i] = info
             env.session.hold(True)
             env.progress.status = "Waiting for other worker"
@@ -76,13 +83,21 @@ class Pair(DummyVecEnv):
             return env.session.setup
 
         setups = self.both(prepare)
-        if setups[0] != setups[1]:
-            raise RuntimeError("Choose the same character, weapon and danger on both clients.")
+        if any(s != setups[0] for s in setups):
+            raise RuntimeError("Choose the same character, weapon and danger on all clients.")
         self._reset_seeds()
         self._reset_options()
         return self.sync(False)
 
     def step_wait(self):
+        if hasattr(self.views[0], "job"):
+            speed = self.views[0].job["tempo"][0]
+            if self.speed_log is not None and speed != self.previous_speed:
+                print(json.dumps({"combined_step": self.samples, "speed": speed}), file=self.speed_log, flush=True)
+                self.previous_speed = speed
+            for env in self.envs:
+                env.session.speed = speed
+                env.progress.speed = speed
         results = self.both(lambda i, env: env.step(self.actions[i]))
         obs, rewards, dones, infos = [], [], [], []
         for state, score, ended, truncated, info in results:
@@ -195,25 +210,29 @@ def train(args, views, folder):
         p.goal = p.target = offset + args.steps
         p.status = "Waiting for Brotato"
     (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
-        workers=2, inputs=size, source=str(args.resume) if model else None), indent=2))
+        workers=len(views), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
     print("Parallel run:", folder.resolve())
     with ExitStack() as stack:
-        logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open("x", encoding="utf-8")) for i in (1, 2)]
-        group = Pair(views, logs)
+        logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open("x", encoding="utf-8")) for i in range(1, len(views)+1)]
+        group = ArenaGroup(views, logs)
         stack.callback(group.close)
+        if hasattr(views[0], "job"):
+            group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
         if model is not None:
             if model.n_envs != group.num_envs:
                 model = PPO.load(args.resume, env=group, device="cpu", tensorboard_log=tb)
             else:
                 model.set_env(group)
         else:
-            model = PPO("MlpPolicy", group, device="cpu", n_steps=250, batch_size=50,
+            model = PPO("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
         group.rollout = model.n_steps * group.num_envs
         try:
             model.learn(args.steps, callback=SharedUpdates(group, folder), reset_num_timesteps=not args.resume)
         finally:
             group.close()
+            for p in views:
+                p.updates = model._n_updates // model.n_epochs
             if group.samples:
                 save(model, folder, "latest.zip")
 
@@ -236,8 +255,9 @@ def worker(args, views):
 
 
 def make_views(args):
-    views = [Progress(args) for _ in range(2)]
-    views[1].stop = views[0].stop
+    views = [Progress(args) for _ in range(getattr(args, "workers", 2))]
+    for p in views[1:]:
+        p.stop = views[0].stop
     return views
 
 

@@ -10,15 +10,15 @@ import time
 from start import DEFAULT, SOURCE
 
 
-def paths(game, index):
+def paths(game, index, dashboard=False):
     if not 1 <= index <= 8:
         raise ValueError("Choose a worker from 1 to 8.")
-    label = f"worker-{index:02d}"
-    return game / "BrotatoAI" / label, Path(os.environ["APPDATA"]) / "BrotatoAI" / label, 27841 + index
+    label = f"arena-{index:02d}" if dashboard else f"worker-{index:02d}"
+    return game / "BrotatoAI" / label, Path(os.environ["APPDATA"]) / "BrotatoAI" / label, (27860 if dashboard else 27841) + index
 
 
-def prepare(game, index):
-    folder, profile, port = paths(game, index)
+def prepare(game, index, dashboard=False):
+    folder, profile, port = paths(game, index, dashboard)
     original = game / "Brotato.pck"
     if not original.is_file() or not (game / "Brotato.exe").is_file():
         raise ValueError(f"No Brotato installation in {game}")
@@ -44,11 +44,32 @@ def prepare(game, index):
         return
     OS.set_window_title("BrotatoAI - {folder.name}")
     print("[BrotatoAI] Isolated worker {index} PID ", OS.get_process_id())''')
+    if dashboard:
+        code = code.replace("func apply_command(line, now):", "func apply_command(line, now):\n    if dashboard_message(line):\n        return")
+        code = code.replace("    receive_commands(now)", "    receive_commands(now)\n    dashboard_tick()")
+        code = code.replace("    if status != StreamPeerTCP.STATUS_CONNECTED:", "    if status != StreamPeerTCP.STATUS_CONNECTED:\n        dashboard_tick()")
+        code = code.replace("        Engine.time_scale = speed", "        Engine.time_scale = speed\n        sample_ms = int(round(100.0 / speed))")
+        code = code.replace("if interval < PERIOD_MS and", "if hold_until == 0 and")
+        code = code.replace("    data.arena_id = arena_id", "    data.dashboard_worker = " + str(index) + "\n    data.arena_id = arena_id")
+        code += "\n" + Path(__file__).with_name("dashboard_worker.gd").read_text(encoding="utf-8")
     config = (f'[application]\nconfig/use_custom_user_dir=true\n'
               f'config/custom_user_dir_name="BrotatoAI/{folder.name}"\n'
               f'[autoload]\nBrotatoAI="*{script.as_posix()}"\n')
     files = {folder / "steam_appid.txt": "1942280", script: code, folder / "remote_movement.gd": (SOURCE / "remote_movement.gd").read_text(),
              folder / "override.cfg": config}
+    if dashboard:
+        import hashlib
+        code_name = "dashboard-" + hashlib.sha256(code.encode()).hexdigest()[:12] + ".gd"
+        generated = folder / code_name
+        files[generated] = files.pop(script)
+        cfg = folder / "override.cfg"
+        files[cfg] = config.replace(script.name, code_name)
+        if cfg.exists() and cfg.read_text() != files[cfg]:
+            import re
+            prior = cfg.read_text(encoding="utf-8")
+            match = re.search(r"dashboard-[a-f0-9]{12}\.gd", prior)
+            if match and prior == config.replace(script.name, match.group()):
+                cfg.write_text(files[cfg], encoding="utf-8")
     for path, content in files.items():
         if path.exists() and path.read_text(encoding="utf-8") != content:
             raise ValueError(f"Existing worker file differs: {path}")
@@ -130,6 +151,21 @@ def main():
     args = parser.parse_args()
     for index in dict.fromkeys(args.index):
         launch(args.game.resolve(), index, args.prepare_only)
+
+
+def launch_dashboard(index, job, game=DEFAULT):
+    folder, profile, port = paths(game, index, True)
+    with launching(100 + index):
+        if running(folder):
+            raise RuntimeError(f"Close the existing {folder.name} before starting a new session.")
+        pack = prepare(game, index, True)
+        character, weapon, danger = job["setup"]
+        env = dict(os.environ, BROTATOAI_KEY=job["key"], BROTATOAI_CHARACTER=character,
+                   BROTATOAI_WEAPON=weapon, BROTATOAI_DANGER=str(danger))
+        process = subprocess.Popen([str(game / "Brotato.exe"), "--main-pack", str(pack),
+                                    "--windowed", "--resolution", "800x450"], cwd=folder, env=env)
+        (folder / "client.pid").write_text(str(process.pid))
+        return process
 
 
 if __name__ == "__main__":

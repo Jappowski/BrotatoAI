@@ -91,6 +91,11 @@ class Progress:
         self.path = None
 
     def receive(self, row):
+        if hasattr(self, "job"):
+            if row.get("dashboard_worker") != self.job["index"]:
+                raise RuntimeError("Unexpected client on the dashboard port.")
+            if not row.get("training") and time.monotonic() > self.job["deadline"]:
+                raise RuntimeError("Game startup timed out. Check the isolated game log.")
         if self.stop.is_set():
             raise InterruptedError("Stop requested")
         if "ppo_hold" not in row:
@@ -100,7 +105,7 @@ class Progress:
         if row.get("training"):
             self.awake.begin()
         if not row.get("training"):
-            self.status = "Wave 1: press Ctrl+Shift+T"
+            self.status = "Setting up wave" if hasattr(self, "job") else "Wave 1: press Ctrl+Shift+T"
         elif not row.get("ppo_hold"):
             self.status = "Watching PPO" if self.watch else "Collecting experience"
         self.latest = (time.monotonic(), row)

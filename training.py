@@ -41,8 +41,9 @@ class Episodes:
     def reset(self):
         old = self.frame
         if old is None:
-            print("Use a dedicated profile. Start a solo first wave with your chosen loadout.")
-            print("Ctrl+Shift+T authorizes repeated restarts of this run. Normal game saves apply.")
+            if not getattr(self.game, "dashboard", False):
+                print("Use a dedicated profile. Start a solo first wave with your chosen loadout.")
+                print("Ctrl+Shift+T authorizes repeated restarts of this run. Normal game saves apply.")
             for old in self.stream:
                 if "training" not in old:
                     raise RuntimeError("Update the mod and restart Brotato.")
