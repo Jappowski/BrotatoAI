@@ -1,0 +1,318 @@
+"""Two isolated local clients, one PPO policy. Never use the main game port."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
+from datetime import datetime
+import json
+from pathlib import Path
+from statistics import mean
+import threading
+import traceback
+
+import numpy as np
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.vec_env import DummyVecEnv
+import torch
+
+from brotato_env import RICH, LEGACY
+from training import outcome, reward
+from ppo import LiveEnv, Progress, PPO, save, checkpoint_steps
+
+ROOT = Path("runs/parallel")
+
+
+class Pair(DummyVecEnv):
+    """Use one persistent socket thread per game, including Windows power requests."""
+    def __init__(self, views, logs):
+        envs = [LiveEnv(p, log) for p, log in zip(views, logs)]
+        for idx, env in enumerate(envs):
+            env.address = ("127.0.0.1", 27842 + idx)
+        super().__init__([lambda e=e: e for e in envs])
+        self.threads = [ThreadPoolExecutor(1) for _ in envs]
+        self.views = views
+        self.stop = views[0].stop
+        self.closed = False
+        self.samples = 0
+        self.rollout = 0
+        self.held = False
+
+    def both(self, operation):
+        jobs = {thread.submit(operation, i, env): i
+                for i, (thread, env) in enumerate(zip(self.threads, self.envs))}
+        results = [None] * self.num_envs
+        for future in as_completed(jobs):
+            try:
+                results[jobs[future]] = future.result()
+            except BaseException:
+                self.stop.set()
+                raise
+        return results
+
+    def sync(self, hold):
+        return np.stack(self.both(lambda _, env: env.encode(env.session.hold(hold))))
+
+    def reset(self):
+        ready = [threading.Event() for _ in self.envs]
+
+        def prepare(i, env):
+            _, info = env.reset(seed=self._seeds[i])
+            self.reset_infos[i] = info
+            env.session.hold(True)
+            env.progress.status = "Waiting for other worker"
+            ready[i].set()
+            # Renew the temporary pause while the other player selects a loadout.
+            while not self.stop.is_set():
+                if all(flag.is_set() for flag in ready):
+                    break
+                row = next(env.session.stream)
+                if not row.get("training") or not row.get("ppo_hold"):
+                    raise RuntimeError(f"Worker {i+1} left training during setup.")
+                if row["ms"] - env.session.frame["ms"] > 5000:
+                    env.session.hold(False)
+                    env.session.hold(True)
+                    env.progress.status = "Waiting for other worker"
+            if self.stop.is_set():
+                raise InterruptedError()
+            return env.session.setup
+
+        setups = self.both(prepare)
+        if setups[0] != setups[1]:
+            raise RuntimeError("Choose the same character, weapon and danger on both clients.")
+        self._reset_seeds()
+        self._reset_options()
+        return self.sync(False)
+
+    def step_wait(self):
+        results = self.both(lambda i, env: env.step(self.actions[i]))
+        obs, rewards, dones, infos = [], [], [], []
+        for state, score, ended, truncated, info in results:
+            obs.append(state)
+            rewards.append(score)
+            dones.append(ended or truncated)
+            info["TimeLimit.truncated"] = truncated and not ended
+            if ended or truncated:
+                info["terminal_observation"] = state
+            infos.append(info)
+        self.samples += self.num_envs
+        for p in self.views:
+            p.total_steps = self.samples
+        boundary = self.samples % self.rollout == 0
+        if any(dones) or boundary:
+            def wait_or_reset(i, env):
+                if not dones[i]:
+                    # A second arena may finish after step() but before the hold acknowledgement.
+                    prior = env.session.frame
+                    row = env.session.hold(True, allow_terminal=True)
+                    if not outcome(row):
+                        return env.encode(row)
+                    delta = reward(prior, row)
+                    rewards[i] += delta
+                    env.progress.score += delta
+                    dones[i] = True
+                    infos[i].update(frame=row, outcome=outcome(row), terminal_observation=env.encode(row))
+                    env.finish(infos[i])
+                _, self.reset_infos[i] = env.reset()
+                return env.encode(env.session.hold(True))
+            obs = self.both(wait_or_reset)
+            self.held = boundary
+            if not boundary:
+                obs = self.sync(False)
+        return np.stack(obs), np.array(rewards, np.float32), np.array(dones, bool), infos
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        def release(_, env):
+            try:
+                env.close()
+            finally:
+                env.progress.awake.end()
+        try:
+            self.both(release)
+        finally:
+            for thread in self.threads:
+                thread.shutdown()
+
+
+class SharedUpdates(BaseCallback):
+    def __init__(self, group, folder):
+        super().__init__()
+        self.group = group
+        self.folder = folder
+        self.best = float("-inf")
+        self.waiting = False
+        self.bucket = None
+        self.recent = []
+
+    def _on_step(self):
+        for done, info, view in zip(self.locals["dones"], self.locals["infos"], self.group.views):
+            if done and view.history:
+                self.recent.append(view.history[-1])
+                self.recent = self.recent[-10:]
+        return not self.group.stop.is_set()
+
+    def _on_rollout_end(self):
+        if not self.group.held:
+            raise RuntimeError("Missing synchronized rollout boundary.")
+        self.waiting = True
+        for p in self.group.views:
+            p.status = "Updating shared PPO"
+        if self.recent:
+            score = mean(self.recent)
+            self.logger.record("arena/mean_reward_10", score)
+            if score > self.best:
+                save(self.model, self.folder, "best.zip")
+                self.best = score
+
+    def _on_rollout_start(self):
+        if self.waiting:
+            save(self.model, self.folder, "latest.zip")
+            if self.num_timesteps // 5000 != self.bucket:
+                save(self.model, self.folder, f"step-{self.num_timesteps}.zip")
+            self.model._last_obs[:] = self.group.sync(False)
+            self.waiting = False
+            self.group.held = False
+        self.bucket = self.num_timesteps // 5000
+        for p in self.group.views:
+            p.updates = self.model._n_updates // self.model.n_epochs
+
+
+def train(args, views, folder):
+    torch.set_num_threads(1)
+    folder.mkdir(parents=True)
+    tb = str(folder / "tensorboard")
+    model = PPO.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
+    size = model.observation_space.shape[0] if model else RICH
+    if size not in (LEGACY, RICH):
+        raise ValueError("Unsupported model inputs.")
+    offset = model.num_timesteps if model else 0
+    for p in views:
+        p.path = folder
+        p.features = size
+        p.offset = p.checkpoint = offset
+        p.source = args.resume.stem if model else "New"
+        p.goal = p.target = offset + args.steps
+        p.status = "Waiting for Brotato"
+    (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
+        workers=2, inputs=size, source=str(args.resume) if model else None), indent=2))
+    print("Parallel run:", folder.resolve())
+    with ExitStack() as stack:
+        logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open("x", encoding="utf-8")) for i in (1, 2)]
+        group = Pair(views, logs)
+        stack.callback(group.close)
+        if model is not None:
+            if model.n_envs != group.num_envs:
+                model = PPO.load(args.resume, env=group, device="cpu", tensorboard_log=tb)
+            else:
+                model.set_env(group)
+        else:
+            model = PPO("MlpPolicy", group, device="cpu", n_steps=250, batch_size=50,
+                        learning_rate=0.0003, tensorboard_log=tb, verbose=1)
+        group.rollout = model.n_steps * group.num_envs
+        try:
+            model.learn(args.steps, callback=SharedUpdates(group, folder), reset_num_timesteps=not args.resume)
+        finally:
+            group.close()
+            if group.samples:
+                save(model, folder, "latest.zip")
+
+
+def worker(args, views):
+    folder = ROOT / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    try:
+        train(args, views, folder)
+        status = "Stopped" if views[0].stop.is_set() else "Finished"
+    except (InterruptedError, KeyboardInterrupt):
+        status = "Stopped"
+    except Exception as exc:
+        traceback.print_exc()
+        status = "Stopped - see console"
+        for p in views:
+            p.error = str(exc)
+    for p in views:
+        p.status = status
+        p.done.set()
+
+
+def make_views(args):
+    views = [Progress(args) for _ in range(2)]
+    views[1].stop = views[0].stop
+    return views
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--steps", type=int, default=100000)
+    parser.add_argument("--speed", type=float, default=2)
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--no-view", action="store_true")
+    parser.set_defaults(watch=None)
+    args = parser.parse_args()
+    if args.steps < 1 or not 1 <= args.speed <= 3:
+        parser.error("Use positive steps and a parallel speed between 1 and 3.")
+    views = make_views(args)
+    if args.no_view:
+        worker(args, views)
+        return
+    import tkinter as tk
+    from ppo_view import TrainingMonitor
+    root = tk.Tk()
+    index = 0
+
+    def restart():
+        nonlocal views, thread
+        thread.join()
+        path = views[0].path
+        if path and (path/"latest.zip").exists():
+            args.resume = path/"latest.zip"
+            args.steps = max(1, views[0].goal-checkpoint_steps(args.resume))
+        views = make_views(args)
+        monitor.feed = views[index]
+        monitor.last = None
+        thread = threading.Thread(target=worker, args=(args, views))
+        thread.start()
+
+    monitor = TrainingMonitor(root, views[0], restart)
+    root.title("BrotatoAI / Shared PPO / Worker 1")
+    root.geometry("1160x800")
+    root.minsize(1100, 700)
+
+    def switch():
+        nonlocal index
+        index = 1-index
+        monitor.feed = views[index]
+        monitor.last = None
+        root.title(f"BrotatoAI / Shared PPO / Worker {index+1}")
+
+    button = tk.Button(root, text="Switch worker", command=switch, relief="flat")
+    button.place(x=322, y=18, width=126, height=28)
+    def show_pair():
+        states = []
+        for i, p in enumerate(views, 1):
+            if p.done.is_set():
+                status = p.status
+            elif not p.latest:
+                status = "Connecting"
+            elif p.latest[1].get("ppo_hold"):
+                status = "Holding"
+            elif p.latest[1].get("training"):
+                status = "Active"
+            else:
+                status = "Ready for Ctrl+Shift+T"
+            states.append(f"W{i}: {status}")
+        root.title(f"BrotatoAI / Shared PPO / Viewing {index+1}     " + "     ".join(states))
+        root.after(300, show_pair)
+
+    show_pair()
+    thread = threading.Thread(target=worker, args=(args, views))
+    thread.start()
+    try:
+        root.mainloop()
+    finally:
+        views[0].stop.set()
+        thread.join()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,11 +2,15 @@
 import argparse
 import json
 import math
+import os
 import socket
 import time
 from pathlib import Path
 
-ADDRESS = ("127.0.0.1", 27841)
+WORKER = int(os.environ.get("BROTATOAI_WORKER", "0"))
+if not 0 <= WORKER <= 8:
+    raise ValueError("Choose a worker from 0 to 8.")
+ADDRESS = ("127.0.0.1", 27841 + WORKER)
 LIMIT = 2 ** 20
 
 
@@ -16,7 +20,7 @@ def error_message(error):
         return str(error)
     code = getattr(error, "winerror", None) or error.errno
     if code in (10048, 98, 48):
-        return "Port 27841 is in use. Close the other receiver and try again."
+        return f"Port {ADDRESS[1]} is in use. Close the other receiver and try again."
     if isinstance(error, FileExistsError):
         return f"File already exists. Choose a new filename. {error.filename}"
     if isinstance(error, TimeoutError):
@@ -64,7 +68,7 @@ def serve(output=None):
     with socket.socket() as server:
         server.bind(ADDRESS)
         server.listen(1)
-        print("BrotatoAI | 127.0.0.1:27841 | Waiting for the mod... Press Ctrl+C to stop.")
+        print(f"BrotatoAI | 127.0.0.1:{ADDRESS[1]} | Waiting for the mod... Press Ctrl+C to stop.")
         while True:
             client, _ = server.accept()
             with client:

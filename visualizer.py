@@ -7,7 +7,7 @@ import tkinter as tk
 
 from bot import choose
 from control import Game
-from receiver import ADDRESS, frames, error_message
+from receiver import ADDRESS, frames, error_message, WORKER
 
 BG, PANEL, GRID = "#0b111c", "#121d2b", "#213247"
 INK, MUTED = "#f1f6fc", "#a0b4ca"
@@ -103,7 +103,7 @@ class Feed:
 class Monitor:
     def __init__(self, root, feed):
         self.root, self.feed = root, feed
-        root.title("BrotatoAI  /  Arena monitor")
+        root.title("BrotatoAI  /  Arena monitor" + (f"  /  Worker {WORKER}" if WORKER else ""))
         root.geometry("1060x720")
         root.minsize(820, 560)
         root.configure(bg=BG)

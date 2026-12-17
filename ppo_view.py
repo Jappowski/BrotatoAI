@@ -24,7 +24,7 @@ class TrainingMonitor(Monitor):
     def can_resume(self):
         p = self.feed
         return bool(self.restart and p.done.is_set() and
-                    (p.watch or p.goal is None or p.offset + p.steps < p.goal))
+                    (p.watch or p.goal is None or p.offset + getattr(p, "total_steps", p.steps) < p.goal))
 
     def control(self):
         if self.can_resume():
@@ -56,7 +56,7 @@ class TrainingMonitor(Monitor):
         left, right = side+16, w-34
         c.create_rectangle(side+1, 313, w-19, h-19, fill=PANEL, outline="")
         done = p.done.is_set()
-        count = p.episodes if p.watch else p.offset + p.steps
+        count = p.episodes if p.watch else p.offset + getattr(p, "total_steps", p.steps)
         title = "Episodes" if p.watch else "Steps"
         self.label(left, 336, title, MUTED)
         self.label(right, 336, f"{count:,} / {p.target:,}", INK, 10, True, "e")

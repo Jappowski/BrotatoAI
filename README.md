@@ -50,11 +50,29 @@ Episode logs include these metrics, total observed travel distance, the input co
 
 The default is 2x. Above 2x the mod scales physics ticks and requests more frequent telemetry to target roughly ten decisions per simulated second. The engine frame rate, controller latency and CPU load limit actual throughput. Compare measured decisions per game second, wave outcomes and real elapsed time before increasing speed. The 10x setting is experimental. It does not guarantee ten times as many samples per second.
 
-To test a single PPO model collecting from two separate mock Godot processes at 2x, use the following command. The processes have independent ports and temporary directories. The test synchronizes both during policy updates and verifies each contributes 32 samples.
+### Two local Steam clients with shared PPO
+
+On Windows start Steam with an account that owns Brotato. The worker launcher uses the installed executable and the Steamworks local testing configuration. It requires a filesystem that supports hard links. Leave the normal Steam installation intact. No game files are included in this repository.
+
+| Window | TCP port | Local user data |
+| --- | --- | --- |
+| Normal game | 27841 | `%APPDATA%\Brotato` |
+| BrotatoAI - worker-01 | 27842 | `%APPDATA%\BrotatoAI\worker-01` |
+| BrotatoAI - worker-02 | 27843 | `%APPDATA%\BrotatoAI\worker-02` |
+
+1. Run `TrainParallel.cmd --steps 1000` for a short test, or double-click `TrainParallel.cmd` for 100,000 combined steps at 2x. The launcher reuses open worker windows. The normal game can stay closed. Close any other receiver listening to worker ports.
+2. In **both worker windows** open the main menu and select **Options > Audio > On losing focus > Do nothing**. Each has separate local settings. Windowed mode makes switching easier.
+3. Choose the same solo setup in each worker. Start wave one in the first window and press **Ctrl+Shift+T**. The first client waits during setup. Repeat in the second window. The trainer checks the character, weapon and difficulty. It does not import profile progress or unlock content.
+4. **Switch worker** changes which arena is displayed. The step total is combined, while episode counts, rewards and the map refer to the displayed worker. **Stop and save** ends the pair. **Ctrl+Shift+K** in either game interrupts training. The windows remain open.
+5. The shared model is saved under `runs/parallel/SESSION`. Each client writes a separate episode log. Resume from the monitor or run `TrainParallel.cmd --resume runs\parallel\SESSION\latest.zip --steps 10000`. The latter requests additional combined steps.
+
+The two clients step concurrently. During independent wave resets and policy updates the trainer pauses the other simulation. Fresh policies use 250 transitions per client per update. Throughput is limited by the slower client. Keep the same speed during comparison. The first live joint training run needs in-game confirmation even though both real Steam connections and mock joint training have been tested.
+
+For a separate manual session, use `Worker.cmd 1` and `WorkerView.cmd 1` (or 2). The launcher creates a directory under `Brotato\BrotatoAI\worker-NN` containing a local mod copy, engine configuration, Steam app ID and a hard link to the original pack. Never edit the linked pack. After game or mod updates, close the workers and move stale launcher directories out of the installation before recreating them. This leaves their AppData profiles in place. Steam achievements and other account-level features may still be shared.
+
+The isolated test below runs the same trainer on two mock scenes with different startup times and wave lengths. It verifies a first session of 64 steps followed by a resume to 96. It never uses the main game ports.
 
     .venv\Scripts\python.exe -B check_parallel.py "C:\Tools\Godot_v3.6.1-stable_win64.exe"
-
-This is an isolated integration test. Live training still uses one Brotato process. Do not start simultaneous game processes sharing profile files, settings or the telemetry port. A live parallel setup would require independent storage, transport and a check of Steam launch behavior.
 
 ### Background training and recovery
 

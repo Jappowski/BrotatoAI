@@ -17,11 +17,14 @@ ENGINE = Path(sys.argv[1]).resolve()
 
 
 @contextlib.contextmanager
-def mock_connection(mode, stop):
+def mock_connection(mode, stop, address=None):
     with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
         project = Path(tmp)
         shutil.copy(ROOT / "project.godot", project)
         shutil.copytree(ROOT / "tests", project / "tests")
+        if address and address[1] == 27843:
+            arena = project / "tests/training_arena.gd"
+            arena.write_text(arena.read_text().replace("+ 600", "+ 6500").replace("ticks >= 20", "ticks >= 31"))
         base = project / "entities/units/movement_behaviors"
         base.mkdir(parents=True)
         shutil.copy(ROOT / "tests/mock_behavior.gd", base / "movement_behavior.gd")

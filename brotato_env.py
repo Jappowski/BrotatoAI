@@ -68,11 +68,12 @@ class BrotatoEnv(gym.Env):
             raise ValueError("Speed must be between 1 and 10.")
         self.speed = game_speed
         self.connection = None
+        self.address = None
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
         if self.connection is None:
-            context = connect("AI", self.stop)
+            context = connect("AI", self.stop, self.address) if self.address else connect("AI", self.stop)
             game = context.__enter__()
             game.observer = self.observer
             self.connection = context

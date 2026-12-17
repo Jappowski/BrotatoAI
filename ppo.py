@@ -132,15 +132,19 @@ class LiveEnv(BrotatoEnv):
         p.steps += 1
         p.score += score
         if ended:
-            p.episodes += 1
-            p.history = (*p.history[-49:], p.score)
-            record = {k: info["frame"].get(k) for k in (*SETUP, "gold", "damage_taken", "kills", "deaths")}
-            record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
-            record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
-                          speed=p.speed, reward=round(p.score, 4))
-            print(json.dumps(record), file=self.log, flush=True)
-            print(f"Episode {p.episodes} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
+            self.finish(info)
         return obs, score, ended, truncated, info
+
+    def finish(self, info):
+        p = self.progress
+        p.episodes += 1
+        p.history = (*p.history[-49:], p.score)
+        record = {k: info["frame"].get(k) for k in (*SETUP, "gold", "damage_taken", "kills", "deaths")}
+        record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
+        record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
+                      speed=p.speed, reward=round(p.score, 4))
+        print(json.dumps(record), file=self.log, flush=True)
+        print(f"Episode {p.episodes} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
 
 
 def save(model, folder, name):

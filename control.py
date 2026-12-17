@@ -47,11 +47,11 @@ class Game:
 
 
 @contextmanager
-def connect(mode="REMOTE", stop=None):
+def connect(mode="REMOTE", stop=None, address=ADDRESS):
     with socket.socket() as server:
-        server.bind(ADDRESS)
+        server.bind(address)
         server.listen(1)
-        print(f"{mode} | Waiting for Brotato. Press Ctrl+Shift+K in the game to cancel.")
+        print(f"{mode} | Waiting for Brotato on {address[1]}. Press Ctrl+Shift+K in the game to cancel.")
         server.settimeout(0.25)
         while True:
             if stop is not None and stop.is_set():

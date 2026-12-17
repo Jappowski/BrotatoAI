@@ -67,13 +67,16 @@ class Episodes:
                 return row
         raise ConnectionError("No new arena received.")
 
-    def hold(self, enabled):
+    def hold(self, enabled, allow_terminal=False):
         prior = self.frame
         arena = prior["arena_id"]
         command = f"HOLD|{arena}|{prior['ms']}" if enabled else f"CONTINUE|{arena}"
         self.game.client.sendall((command + "\n").encode("ascii"))
         deadline = time.monotonic() + 2
         for row in self.stream:
+            if enabled and allow_terminal and row.get("training") and row["arena_id"] == arena and outcome(row):
+                self.frame = row
+                return row
             if not row.get("training") or row["arena_id"] != arena or outcome(row):
                 raise RuntimeError("Training interrupted while synchronizing PPO.")
             if row.get("ppo_hold") == enabled and (enabled or row["control_ready"]):
