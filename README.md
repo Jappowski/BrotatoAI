@@ -92,6 +92,16 @@ The isolated test below runs the same trainer on two mock scenes with different 
 
     .venv\Scripts\python.exe -B check_parallel.py "C:\Tools\Godot_v3.6.1-stable_win64.exe"
 
+### Three-way evaluation
+
+Close active dashboard training before running this from the project directory. Substitute trusted local checkpoint paths. The evaluator starts three isolated clients on ports 27861 through 27863 and uses their normal restart and save logic.
+
+    .venv\Scripts\python.exe -B evaluate.py OLD_MODEL.zip NEW_MODEL.zip --episodes 30 --speed 3
+
+The evaluator rotates the two PPO policies and the rule-based bot among the three clients after each wave. Each policy plays the requested number of episodes, which must be a positive multiple of three. PPO actions are deterministic. No learning or checkpoint writes occur. All three clients use Well-Rounded, SMG, Danger 3 and the first wave. Spawn patterns remain random. Each model gets its own observation format. The bot uses raw positions.
+
+See `runs/evaluation/SESSION/scores-*.jsonl` for policy-labeled rows and `summary.json` for means. `speed` is the requested speed. The game restores its prior time scale at wave end, so `terminal_speed` can differ. The evaluation does not establish how well a policy handles later waves.
+
 ### Background training and recovery
 
 On Windows the PPO worker requests that the system and display stay awake during an authorized session. **Awake** indicates Windows accepted the request. The worker releases it on completion, cancellation or error. This leaves your power plan unchanged. A screen saver, security lock, manual sleep or closing the lid can still interrupt the game. In the Brotato main menu, set **Options > Audio > On losing focus > Do nothing** for background play.
