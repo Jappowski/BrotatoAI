@@ -97,8 +97,10 @@ var offer_seq = -1
 var picked_seq = -1
 var next_pick = 0
 var entering_wave = false
+var rerolls = 0
 
 func begin_arena():
+    rerolls = 0
     trees_destroyed = 0
     offer_buttons.clear()
     if entering_wave and training:
@@ -158,17 +160,37 @@ func build_frame(data):
     if panel != null and panel.is_visible_in_tree():
         data.offers = []
         scan_offers(panel, data.offers, scene.name == "Shop")
+        data.sets = {}
+        for weapon in player_data.weapons:
+            for tag in weapon.sets:
+                data.sets[tag.my_id] = data.sets.get(tag.my_id, 0) + 1
+        if scene.name == "Shop":
+            data.rerolls = rerolls
+            var seen = []
+            for weapon in player_data.weapons:
+                if not weapon.my_id in seen and run.can_combine(weapon, 0) and not stats.get("lock_current_weapons", false):
+                    seen.append(weapon.my_id)
+                    data.offers.append({"action":"combine", "id":weapon.my_id, "price":0, "effects":{}, "tier":weapon.tier})
+                    offer_buttons.append(weapon)
         offer_seq = sequence
 
 func scan_offers(node, offers, shop):
     if node is CanvasItem and not node.is_visible_in_tree():
         return
-    if node is BaseButton and not node.disabled and node.get("active") != false:
-        var actions = {"BuyButton":"buy", "GoButton":"go"} if shop else {"ChooseButton":"upgrade", "TakeButton":"take", "DiscardButton":"discard"}
+    if node is BaseButton:
+        var enabled = not node.disabled and node.get("active") != false
+        var actions = {"BuyButton":"buy", "GoButton":"go", "RerollButton":"reroll"} if shop else {"ChooseButton":"upgrade", "TakeButton":"take", "DiscardButton":"discard"}
         if actions.has(node.name):
             var action = actions[node.name]
             var offer = {"action":action, "id":action, "price":0, "effects":{}}
-            if action != "go":
+            if action == "reroll":
+                var cost = node.get("_value")
+                if not enabled or rerolls >= 2 or not typeof(cost) in [TYPE_INT, TYPE_REAL] or cost < 0 or cost > get_node("/root/RunData").get_player_gold(0):
+                    return
+                offer.price = cost
+            elif not enabled and action != "buy":
+                return
+            elif action != "go":
                 var field = "item_data" if shop else ("upgrade_data" if action == "upgrade" else "_item_data")
                 var box = node.get_parent()
                 while box != null and box.get(field) == null:
@@ -180,16 +202,19 @@ func scan_offers(node, offers, shop):
                 offer.tier = resource.tier
                 if shop:
                     var player = get_node("/root/RunData").players_data[0]
-                    if resource.my_id.begins_with("weapon_") and player.weapons.size() >= 6:
-                        return
+                    if resource.my_id.begins_with("weapon_"):
+                        offer.sets = []
+                        for tag in resource.sets:
+                            offer.sets.append(tag.my_id)
+                        if player.weapons.size() >= 6:
+                            enabled = false
                     offer.price = box.value
-                    if not box.active or box.value > get_node("/root/RunData").get_player_gold(0):
-                        return
+                    offer.available = enabled and box.active and box.value <= get_node("/root/RunData").get_player_gold(0)
                 for effect in resource.effects:
                     if typeof(effect.value) in [TYPE_INT, TYPE_REAL]:
                         offer.effects[effect.key] = offer.effects.get(effect.key, 0) + effect.value
             offers.append(offer)
-            offer_buttons.append(node)
+            offer_buttons.append(node if offer.get("available", true) else null)
     for child in node.get_children():
         scan_offers(child, offers, shop)
 
@@ -202,9 +227,20 @@ func select_offer(parts):
     if index < 0 or index >= offer_buttons.size():
         return
     var button = offer_buttons[index]
+    if button is Resource:
+        var scene = get_tree().current_scene
+        var run = get_node("/root/RunData")
+        if is_instance_valid(scene) and scene.name == "Shop" and button in run.players_data[0].weapons and run.can_combine(button, 0):
+            picked_seq = offer_seq
+            offer_buttons.clear()
+            next_pick = OS.get_ticks_msec() + 400
+            scene._on_item_combine_button_pressed(button, 0)
+        return
     if not is_instance_valid(button) or not button.is_visible_in_tree() or button.disabled or button.get("active") == false:
         return
     picked_seq = offer_seq
+    if button.name == "RerollButton":
+        rerolls += 1
     entering_wave = button.name == "GoButton"
     offer_buttons.clear()
     next_pick = OS.get_ticks_msec() + 400

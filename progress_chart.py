@@ -32,7 +32,22 @@ def models(root=Path("runs")):
     return choices
 
 
+METRICS = {"Reward": "reward", "Survival %": "outcome", "Damage taken": "damage_taken",
+           "Trees cut": "trees_destroyed", "Near wall %": "wall_pct"}
+
+
+def series(records, metric, wave="All"):
+    key = METRICS[metric]
+    rows = [r for r in records if (wave == "All" or r.get("wave") == int(wave)) and r.get(key) is not None]
+    values = tuple(100 * (r[key] == "cleared") if key == "outcome" else float(r[key]) for r in rows[-50:])
+    return values, len(rows)
+
+
 def recent_rewards(root=Path("runs/parallel")):
+    return series(recent_records(root), "Reward")
+
+
+def recent_records(root=Path("runs/parallel")):
     for folder in sorted(root.glob("*"), reverse=True):
         entries = []
         for path in sorted(folder.glob("worker-*.jsonl")):
@@ -43,12 +58,13 @@ def recent_rewards(root=Path("runs/parallel")):
             for line in lines:
                 try:
                     row = json.loads(line)
-                    entries.append((int(row["step"]), path.name, float(row["reward"])))
+                    row["reward"] = float(row["reward"])
+                    entries.append((int(row.get("completed", row["step"])), path.name, row))
                 except (KeyError, ValueError, TypeError):
                     continue
         if entries:
-            return tuple(value for _, _, value in sorted(entries)[-50:]), len(entries)
-    return (), 0
+            return tuple(value for _, _, value in sorted(entries, key=lambda x: x[:2]))
+    return ()
 
 
 def moving_average(values):

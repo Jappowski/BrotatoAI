@@ -3,10 +3,18 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from progress_chart import models, moving_average, recent_rewards, FRESH
+from progress_chart import series, models, moving_average, recent_rewards, FRESH
 
 
 class Charts(unittest.TestCase):
+    def test_wave_filter(self):
+        records = [dict(wave=5, outcome="death", wall_pct=None),
+                   dict(wave=1, outcome="cleared", wall_pct=17),
+                   dict(wave=5, outcome="cleared", wall_pct=60)]
+        self.assertEqual(series(records, "Survival %", "5"), ((0, 100), 2))
+        self.assertEqual(series(records, "Near wall %"), ((17, 60), 2))
+        self.assertEqual(series(records, "Trees cut"), ((), 0))
+
     def test_roll(self):
         self.assertEqual(moving_average([]), [])
         self.assertEqual(moving_average([0,2,4]), [0,1,2])

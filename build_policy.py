@@ -17,6 +17,16 @@ def features(state, offer):
     if offer["action"] not in ("discard", "go"):
         for key, value in offer["effects"].items():
             vector["effect/" + key] = math.tanh(value / 4)
+    if offer["action"] == "buy" and offer["id"].startswith("weapon_"):
+        for tag in offer.get("sets", []):
+            count = state.get("sets", {}).get(tag, 0)
+            vector[f"set/{tag}/{count}"] = 0.6
+            vector["matching_set"] = max(vector.get("matching_set", 0), count / 6)
+    if offer["action"] in ("combine", "reroll", "go", "buy"):
+        vector[f"{name}/slots"] = len(state["weapons"]) / 6
+        vector[f"{name}/remaining"] = state.get("remaining", 1) / 5
+    if offer["action"] == "reroll":
+        vector["reroll/count"] = state.get("rerolls", 0)
     vector["cost"] = offer["price"] / max(1, state["wallet"])
     return vector
 
@@ -24,9 +34,15 @@ def features(state, offer):
 def prior(state, offer):
     if offer["action"] in ("go", "discard"):
         return 0.0
+    if offer["action"] == "combine":
+        return 0.22 if len(state["weapons"]) >= 6 else -0.15
+    if offer["action"] == "reroll":
+        return 0.08 - 0.4 * offer["price"] / max(1, state["wallet"]) - 0.04 * state.get("rerolls", 0)
     score = 0.07 + 0.04 * offer.get("tier", 0)
     if offer["id"].startswith("weapon_"):
         score += 0.24 if len(state["weapons"]) < 6 else 0
+        matches = max((state.get("sets", {}).get(tag, 0) for tag in offer.get("sets", [])), default=0)
+        score += 0.025 * min(matches, 5)
         score += 0.1 if offer["id"] in state["weapons"] else 0
     for key in ("stat_armor", "stat_attack_speed", "stat_percent_damage", "stat_max_hp"):
         score += 0.1 * math.tanh(offer["effects"].get(key, 0) / 3)
@@ -40,6 +56,7 @@ class BuildPolicy:
         self.weights = {}
         self.updates = 0
         self.baselines = {}
+        self.history = {}
         if resume:
             path = resume.with_suffix(".build.json")
             if path.exists():
@@ -59,16 +76,18 @@ class BuildPolicy:
 
     def choose(self, row):
         state = {k: row[k] for k in ("ms", "seq", "stats", "wallet", "weapons", "items", "offers")}
+        state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
         with self.lock:
             scores = [prior(state, o) + self.predict(features(state, o)) for o in state["offers"]]
             explore = random.random() < 0.15
-            best = max(scores)
-            candidates = [i for i, score in enumerate(scores) if explore or score == best]
+            legal = [i for i, o in enumerate(state["offers"]) if o.get("available", True)]
+            best = max(scores[i] for i in legal)
+            candidates = [i for i in legal if explore or scores[i] == best]
             state.update(index=random.choice(candidates), explore=explore, scores=scores)
         return state
 
     def learn(self, worker, decisions, result, outcome):
-        # Credit the whole basket once. Exclude money carried through the shop.
+        # Use the confirmed wallet before the next wave, excluding shopping costs.
         earned = result["gold"] - decisions[-1]["wallet"]
         key = "/".join(str(result[k]) for k in ("character", "weapon", "difficulty", "wave"))
         score = earned + 0.4 * result["kills"] + 10 * result["trees_destroyed"] - 5 * result["damage_taken"]
@@ -79,15 +98,23 @@ class BuildPolicy:
                 baseline = self.baselines.get(key, score)
                 target = math.tanh((score - baseline + 5) / 35)
                 self.baselines[key] = baseline + 0.1 * (score - baseline)
-            for state in decisions:
-                if len(state["offers"]) < 2:
-                    continue
-                vector = features(state, state["offers"][state["index"]])
-                error = target - self.predict(vector)
-                scale = 0.25 * error / sum(v*v for v in vector.values())
-                for key, value in vector.items():
-                    self.weights[key] = self.weights.get(key, 0) + scale * value
-                self.updates += 1
+            # Revisit choices for up to two later waves, keeping runs and arenas separate.
+            wave = result["wave"]
+            previous = self.history.get(worker, [])
+            if wave == 2 or not previous or previous[0][0] != wave - 1:
+                previous = []
+            vectors = [features(s, s["offers"][s["index"]]) for s in decisions
+                       if sum(o.get("available", True) for o in s["offers"]) >= 2]
+            history = [(wave, vectors), *previous[:2]]
+            for origin, bucket in history:
+                rate = 0.25 * 0.55 ** (wave - origin)
+                for vector in bucket:
+                    error = target - self.predict(vector)
+                    scale = rate * error / sum(v*v for v in vector.values())
+                    for feature, value in vector.items():
+                        self.weights[feature] = self.weights.get(feature, 0) + scale * value
+                    self.updates += 1
+            self.history[worker] = history if outcome == "cleared" else []
             with self.log.open("a", encoding="utf-8") as log:
                 print(json.dumps(dict(worker=worker, decisions=decisions, outcome=outcome,
                                       result=result, target=target, updates=self.updates)), file=log)

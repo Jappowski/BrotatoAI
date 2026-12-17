@@ -77,11 +77,15 @@ class Episodes:
     def advance(self, old):
         deadline = time.monotonic() + 27
         pending = None
+        self.job["shop"] = ()
         for row in self.stream:
             if not row.get("training") or time.monotonic() > deadline:
                 raise RuntimeError(row.get("training_error") or "Upgrade or shop transition timed out.")
             if pending and row.get("picked_seq") == pending["seq"]:
+                pending["arena"] = old["arena_id"]
+                pending["after"] = row.get("wallet")
                 self.decisions.append(pending)
+                self.job["shop"] = tuple(self.decisions)
                 pick = pending["offers"][pending["index"]]
                 if pick["action"] != "go":
                     label = f"{pick['action'].title()}  {pick['id']}  ({pick['price']})"
@@ -93,9 +97,10 @@ class Episodes:
                     raise RuntimeError("Unexpected wave or loadout after shopping.")
                 self.frame = row
                 return row
-            if row.get("offers") and (not pending or row["ms"] - pending["ms"] > 500):
+            if any(o.get("available", True) for o in row.get("offers", ())) and (not pending or row["ms"] - pending["ms"] > 500):
                 if len(self.decisions) >= 24:
                     raise RuntimeError("Too many choices between waves.")
+                row["remaining"] = self.job["waves"] - old["wave"]
                 pending = self.job["policy"].choose(row)
                 self.game.client.sendall(f"PICK|{row['seq']}|{pending['index']}\n".encode("ascii"))
         raise ConnectionError("Lost connection between waves.")

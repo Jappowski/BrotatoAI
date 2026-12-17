@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from clients import launch_dashboard
-from progress_chart import models, recent_rewards, moving_average, FRESH
+from progress_chart import models, recent_records, series, METRICS, moving_average, FRESH
 from visualizer import BG, PANEL, GRID, INK, MUTED, MINT, BLUE, RED, GOLD, LAYERS, projection, Monitor
 
 LOADOUTS = {
@@ -24,6 +24,27 @@ LOADOUTS = {
     "Crazy": ("Knife", "Lightning Shiv", "Scissors", "Dagger", "Shuriken", "Sharp Tooth", "Icicle"),
 }
 SPEEDS = (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)
+
+
+def offer_name(offer):
+    action = offer["action"]
+    if action == "go":
+        return "Next wave"
+    if action == "reroll":
+        return "Reroll shop"
+    name = offer["id"].removeprefix("weapon_").removeprefix("item_").removeprefix("upgrade_")
+    return name.replace("_", " ").title().replace("Smg", "SMG")
+
+
+def details(shop):
+    for state in reversed(shop):
+        mode = "Exploration" if state["explore"] else "Policy"
+        yield f"{mode}   {state['wallet']} -> {state['after']} materials"
+        for i, offer in enumerate(state["offers"]):
+            mark = ">" if i == state["index"] else " "
+            score = f"{state['scores'][i]:+.2f}" if offer.get("available", True) else "N/A"
+            yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {offer['price']:3}  {score}"
+        yield ""
 
 
 def loadout(character, weapon, danger):
@@ -109,7 +130,12 @@ class Dashboard:
                        activebackground=BG, activeforeground=INK, text="Vectors",
                        font=("Segoe UI", 10)).place(relx=1, x=-25, y=155, anchor="ne")
         self.choices = models()
-        self.preview = recent_rewards()
+        self.preview = recent_records()
+        self.metric = ttk.Combobox(root, values=list(METRICS), state="readonly")
+        self.metric.current(0)
+        self.wave_filter = ttk.Combobox(root, values=["All", "1", "2", "3", "4", "5"], state="readonly")
+        self.wave_filter.current(0)
+        self.chart_key = None
         self.model = self.combo(432, 367, list(self.choices))
         self.model.place_configure(y=17, height=34)
         self.model.bind("<<ComboboxSelected>>", self.model_changed)
@@ -253,7 +279,8 @@ class Dashboard:
                     job = view.job
                     updates = getattr(job.get("policy"), "updates", 0)
                     body.insert("end", f"Materials {row['wallet']}     Shared build updates {updates}\n")
-                    groups = [("Recent choices, newest first", reversed(job.get("recent", ()))),
+                    groups = [("Last visit   /   action, price, score", details(job.get("shop", ()))),
+                              ("Recent choices, newest first", reversed(job.get("recent", ()))),
                               ("Equipment", row["weapons"] + row["items"]),
                               ("Stats and active modifiers", [
                                   f"{k.removeprefix('stat_').replace('_', ' ').title():<36} {v}"
@@ -312,24 +339,33 @@ class Dashboard:
     def chart(self, x, y, w, h):
         c = self.canvas
         if self.views:
-            scores, count = getattr(self.views[0], "combined", ((), 0))
+            records = getattr(self.views[0], "metrics", ())
             caption = "ALL ARENAS"
         else:
-            scores, count = self.preview
+            records = self.preview
             caption = "PREVIOUS SESSION"
         c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
         left, right = x+14, x+w-14
-        self.label(left, y+21, "REWARD", INK, 11, True)
-        self.label(right, y+21, caption, BLUE, 8, True, "e")
+        metric = self.metric.get()
+        key = (len(records), metric, self.wave_filter.get(), id(self.views))
+        if self.chart_key != key:
+            self.chart_data = series(records, metric, self.wave_filter.get())
+            self.chart_key = key
+        scores, count = self.chart_data
+        self.metric.place(x=left, y=y+10, width=w-117, height=26)
+        self.label(right-52, y+23, "Wave", MUTED, 9, anchor="e")
+        self.wave_filter.place(x=right-46, y=y+10, width=46, height=26)
         self.label(left, y+55, "Completed episodes", MUTED, 10)
         self.label(right, y+55, str(count), INK, 11, True, "e")
         averages = moving_average(scores)
         self.label(left, y+84, "Mean of last 10", MUTED, 10)
-        self.label(right, y+84, f"{averages[-1]:+.2f}" if averages else "-", MINT, 12, True, "e")
+        self.label(right, y+84, f"{averages[-1]:.2f}" if averages else "-", MINT, 12, True, "e")
         top, bottom = y+120, y+h-153
         c.create_rectangle(left, top, right, bottom, fill=BG, outline=GRID)
         if scores:
             low, high = min(scores)-0.5, max(scores)+0.5
+            if metric.endswith("%"):
+                low, high = 0, 100
             for j in range(3):
                 v = high-(high-low)*j/2
                 yy = top+12+(bottom-top-24)*j/2
@@ -351,17 +387,43 @@ class Dashboard:
         self.label(left,bottom+43,"Episode",BLUE,9,True)
         self.label(right,bottom+43,"Rolling mean",MINT,9,True,"e")
         c.create_line(left,bottom+62,right,bottom+62,fill=GRID)
-        for j,(label, val) in enumerate([("Last reward",scores[-1] if scores else None),
-                                         ("Best of last 50",max(scores) if scores else None)]):
+        for j,(label, val) in enumerate([("Last episode", scores[-1] if scores else None),
+                                         ("Mean shown", sum(scores)/len(scores) if scores else None)]):
             self.label(left,bottom+83+26*j,label,MUTED,10)
-            self.label(right,bottom+83+26*j,f"{val:+.2f}" if val is not None else "-",INK,10,True,"e")
-        self.label(left,y+h-18,"Training includes exploration",MUTED,9)
+            self.label(right,bottom+83+26*j,f"{val:.2f}" if val is not None else "-",INK,10,True,"e")
+        self.label(left,y+h-18,caption + "   /   Last 50",MUTED,9)
+
+    def shop_tile(self, i, x, y, w, h, state):
+        c = self.canvas
+        selected = state["index"]
+        offers = state["offers"]
+        pick = offers[selected]
+        mode = "Explore" if state["explore"] else "Policy"
+        title = {"upgrade": "LEVEL UP", "take": "CRATE", "discard": "CRATE"}.get(pick["action"], "SHOP")
+        self.label(x+14, y+19, f"#{i+1}   {title}   /   {mode}", BLUE, 10, True)
+        self.label(x+w-14, y+19, f"{state['wallet']}  >  {state['after']} materials", GOLD, 10, True, "e")
+        gap = min(36, (h-68)/len(offers))
+        for j, offer in enumerate(offers):
+            line = y+36+(j+0.5)*gap
+            available = offer.get("available", True)
+            color = MINT if j == selected else INK if available else MUTED
+            if j == selected:
+                c.create_rectangle(x+8, line-gap/2, x+w-8, line+gap/2, fill="#173c39", outline="")
+            self.label(x+15, line, offer["action"].upper(), color, 8, j == selected)
+            self.label(x+91, line, offer_name(offer)[:max(15,int((w-178)/8))], color, 9, j == selected)
+            self.label(x+w-16, line, str(offer["price"]) if available else f"{offer['price']}  /  N/A",
+                       color, 9, True, "e")
+        self.label(x+14, y+h-16, "Selected in green   /   Click for scores and history", MUTED, 9)
 
     def tile(self, i, x, y, w, h):
         c = self.canvas
         p = self.views[i] if i < len(self.views) else None
         d = p.latest[1] if p and p.latest else {}
         c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
+        shop = p.job.get("shop", ()) if p and hasattr(p, "job") else ()
+        if d.get("wave_ended") and shop and shop[-1]["arena"] == d.get("arena_id"):
+            self.shop_tile(i, x, y, w, h, shop[-1])
+            return
         self.label(x+14, y+20, f"#{i+1}   Wave {d.get('wave') or '-'}   Trees {d.get('trees_destroyed', 0)}", BLUE, 10, True)
         status = p.status if p else "Ready"
         self.label(x+w-14, y+20, status, MINT if d.get("training") and self.thread else MUTED, 10, True, "e")

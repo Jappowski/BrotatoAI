@@ -92,6 +92,8 @@ class Progress:
 
     def receive(self, row):
         if hasattr(self, "job"):
+            if self.job.get("closing"):
+                raise InterruptedError()
             if row.get("dashboard_worker") != self.job["index"]:
                 raise RuntimeError("Unexpected client on the dashboard port.")
             if not row.get("training") and time.monotonic() > self.job["deadline"]:
@@ -153,6 +155,8 @@ class LiveEnv(BrotatoEnv):
         record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
         record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
                       speed=p.speed, reward=round(p.score, 4))
+        record["completed"] = time.time_ns()
+        p.last_result = record
         print(json.dumps(record), file=self.log, flush=True)
         print(f"Episode {p.episodes} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
 

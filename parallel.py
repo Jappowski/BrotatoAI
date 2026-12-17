@@ -15,6 +15,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
 from brotato_env import RICH, LEGACY
+from arena_ppo import ArenaPPO
 from build_policy import BuildPolicy
 from training import outcome, reward
 from ppo import LiveEnv, Progress, PPO, save, checkpoint_steps
@@ -35,6 +36,7 @@ class ArenaGroup(DummyVecEnv):
         self.threads = [ThreadPoolExecutor(1) for _ in envs]
         self.views = views
         self.stop = views[0].stop
+        self.pending = {}
         self.closed = False
         self.combined_history = ()
         self.completed = 0
@@ -92,15 +94,29 @@ class ArenaGroup(DummyVecEnv):
         self._reset_options()
         return self.sync(False)
 
+    def update_speed(self):
+        speed = self.views[0].job["tempo"][0]
+        if self.speed_log is not None and speed != self.previous_speed:
+            print(json.dumps({"combined_step": self.samples, "speed": speed}), file=self.speed_log, flush=True)
+            self.previous_speed = speed
+        for env in self.envs:
+            env.session.speed = speed
+            env.progress.speed = speed
+
+    def completed_wave(self, i):
+        view = self.views[i]
+        self.completed += 1
+        self.combined_history = (*self.combined_history[-49:], view.history[-1])
+        self.views[0].combined = (self.combined_history, self.completed)
+        self.views[0].metrics = (*getattr(self.views[0], "metrics", ()), view.last_result)
+
+    def resume_active(self, observations):
+        jobs = {i: thread.submit(env.session.hold, False)
+                for i, (thread, env) in enumerate(zip(self.threads, self.envs)) if i not in self.pending}
+        for i, future in jobs.items():
+            observations[i] = self.envs[i].encode(future.result())
+
     def step_wait(self):
-        if hasattr(self.views[0], "job"):
-            speed = self.views[0].job["tempo"][0]
-            if self.speed_log is not None and speed != self.previous_speed:
-                print(json.dumps({"combined_step": self.samples, "speed": speed}), file=self.speed_log, flush=True)
-                self.previous_speed = speed
-            for env in self.envs:
-                env.session.speed = speed
-                env.progress.speed = speed
         results = self.both(lambda i, env: env.step(self.actions[i]))
         obs, rewards, dones, infos = [], [], [], []
         for state, score, ended, truncated, info in results:
@@ -146,6 +162,9 @@ class ArenaGroup(DummyVecEnv):
         if self.closed:
             return
         self.closed = True
+        for env in self.envs:
+            if hasattr(env, "job"):
+                env.job["closing"] = True
         def release(_, env):
             try:
                 env.close()
@@ -175,7 +194,7 @@ class SharedUpdates(BaseCallback):
         self.recent = []
 
     def _on_step(self):
-        for done, info, view in zip(self.locals["dones"], self.locals["infos"], self.group.views):
+        for done, view in zip(self.locals["dones"], self.group.views):
             if done and view.history:
                 self.recent.append(view.history[-1])
                 self.recent = self.recent[-10:]
@@ -199,7 +218,7 @@ class SharedUpdates(BaseCallback):
             checkpoint(self.model, self.folder, "latest.zip", self.group)
             if self.num_timesteps // 5000 != self.bucket:
                 checkpoint(self.model, self.folder, f"step-{self.num_timesteps}.zip", self.group)
-            self.model._last_obs[:] = self.group.sync(False)
+            self.group.resume_active(self.model._last_obs)
             self.waiting = False
             self.group.held = False
         self.bucket = self.num_timesteps // 5000
@@ -211,7 +230,8 @@ def train(args, views, folder):
     torch.set_num_threads(1)
     folder.mkdir(parents=True)
     tb = str(folder / "tensorboard")
-    model = PPO.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
+    algorithm = ArenaPPO if hasattr(views[0], "job") else PPO
+    model = algorithm.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
     size = model.observation_space.shape[0] if model else RICH
     if size not in (LEGACY, RICH):
         raise ValueError("Unsupported model inputs.")
@@ -238,13 +258,13 @@ def train(args, views, folder):
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
         if model is not None:
             if model.n_envs != group.num_envs:
-                model = PPO.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
+                model = algorithm.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
                                  n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
                                  batch_size=30 if len(views)==3 else 50)
             else:
                 model.set_env(group)
         else:
-            model = PPO("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
+            model = algorithm("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
         group.rollout = model.n_steps * group.num_envs
         try:
