@@ -30,7 +30,7 @@ class ArenaGroup(DummyVecEnv):
         for idx, env in enumerate(envs):
             env.address = ("127.0.0.1", 27842 + idx)
             if hasattr(views[idx], "job"):
-                env.address = ("127.0.0.1", 27861 + idx)
+                env.address = ("127.0.0.1", 27860 + views[idx].job["index"])
                 env.job = views[idx].job
         super().__init__([lambda e=e: e for e in envs])
         self.threads = [ThreadPoolExecutor(1) for _ in envs]
@@ -200,7 +200,24 @@ class SharedUpdates(BaseCallback):
                 self.recent = self.recent[-10:]
         return not self.group.stop.is_set()
 
+    def record_change(self):
+        if getattr(self, "epochs_before", None) is None:
+            return
+        metrics = self.model.logger.name_to_value
+        row = dict(step=self.num_timesteps, approx_kl=float(metrics["train/approx_kl"]),
+                   clip_fraction=float(metrics["train/clip_fraction"]),
+                   epochs=self.model._n_updates - self.epochs_before,
+                   rate=float(self.model.policy.optimizer.param_groups[0]["lr"]))
+        with (self.folder/"updates.jsonl").open("a", encoding="utf-8") as log:
+            print(json.dumps(row), file=log)
+        self.epochs_before = None
+
+    def _on_training_end(self):
+        self.record_change()
+
     def _on_rollout_end(self):
+        if self.group.experiment:
+            self.epochs_before = self.model._n_updates
         if not self.group.held:
             raise RuntimeError("Missing synchronized rollout boundary.")
         self.waiting = True
@@ -215,6 +232,7 @@ class SharedUpdates(BaseCallback):
 
     def _on_rollout_start(self):
         if self.waiting:
+            self.record_change()
             checkpoint(self.model, self.folder, "latest.zip", self.group)
             if self.num_timesteps // 5000 != self.bucket:
                 checkpoint(self.model, self.folder, f"step-{self.num_timesteps}.zip", self.group)
@@ -254,6 +272,7 @@ def train(args, views, folder):
     torch.set_num_threads(1)
     folder.mkdir(parents=True)
     tb = str(folder / "tensorboard")
+    experiment = getattr(args, "experiment", None)
     algorithm = ArenaPPO if hasattr(views[0], "job") else PPO
     model = algorithm.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
     source_size = model.observation_space.shape[0] if model else RICH
@@ -277,21 +296,32 @@ def train(args, views, folder):
         group = ArenaGroup(views, logs)
         stack.callback(group.close)
         if hasattr(views[0], "job"):
-            group.policy = BuildPolicy(folder, args.resume)
+            group.policy = BuildPolicy(folder, args.resume, frozen=bool(experiment))
             for view in views:
                 view.job["policy"] = group.policy
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
         if model is not None and size == source_size:
-            if model.n_envs != group.num_envs:
+            if experiment:
                 model = algorithm.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
-                                 n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
-                                 batch_size=30 if len(views)==3 else 50)
+                                       seed=args.seed, verbose=0, **experiment)
+            elif model.n_envs != group.num_envs:
+                # Preserve the selected checkpoint's rollout budget across worker counts.
+                total = model.n_steps * model.n_envs
+                per_worker, batch = total // len(views), model.batch_size
+                if len(views) == 3:
+                    per_worker, batch = (340, 60) if total >= 1000 else (170, 30)
+                elif model.n_envs == 3:
+                    total, batch = (1000, 100) if total >= 1000 else (500, 50)
+                    per_worker = total // len(views)
+                model = algorithm.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
+                                       n_steps=per_worker, batch_size=batch)
             else:
                 model.set_env(group)
         else:
             fresh = algorithm("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
             model = migrate(model, fresh) if model is not None else fresh
+        group.experiment = experiment
         group.rollout = model.n_steps * group.num_envs
         try:
             model.learn(args.steps, callback=SharedUpdates(group, folder), reset_num_timesteps=not args.resume)

@@ -48,6 +48,24 @@ Each map shows the shared policy's movement command in white. Hover over enemies
 
 **Data and isolation.** Only the dedicated dashboard clients accept automatic start. The launcher creates their configuration under the installed game's BrotatoAI folder. They use `%APPDATA%\BrotatoAI\arena-01` through `arena-04` and loopback ports 27861 through 27864. Each start resets those arenas' in-game runs. Existing manual worker profiles use different directories. Steam account features, including achievements, may be shared. Training results stay under `runs/parallel/SESSION`. The session metadata records starting choices. The speed log records changes by combined step. Per-episode speed is the final applied value.
 
+## PPO A/B experiment
+
+Close the other isolated arenas and keep Steam running. Both commands use four game windows. Run from the repository directory. Choose a trusted 511-input checkpoint with its matching build policy. Substitute your own paths for the placeholders.
+
+```powershell
+.\.venv\Scripts\python.exe -B ab_train.py runs/parallel/<session>/latest.zip --steps 10000 --speed 3
+.\.venv\Scripts\python.exe -B ab_eval.py runs/ab/<experiment> --runs 20
+```
+
+The training command prints the experiment directory. Both variants load the same weights and optimizer state in separate processes with seed 42. Each variant receives the full step budget. They share the starting shop policy with learning and exploration disabled. All games use Well-Rounded, SMG, Danger 3 and a five-wave limit. In-game randomness and scheduling remain uncontrolled. Stop with Ctrl+Shift+K in a game.
+
+| Variant | Arenas | Learning rate | Epochs | Batch | Total rollout | Target KL |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 1, 2 | 0.0003 | 10 | 50 | 500 | None |
+| B | 3, 4 | 0.0001 | 5 | 100 | 1000 | 0.03 |
+
+Evaluation uses the final movement checkpoints with deterministic actions. Each arena alternates A and B across attempts. A complete attempt ends on death or clearing wave five. The run count per variant must be a multiple of four. Repeating the evaluation command resumes from completed attempts. Use **A/B results** in the dashboard to review the latest completed comparison. Raw attempts, updates and summary stay under runs/ab. The dashboard lists completed experiment checkpoints as **A Original** and **B Lower rate**. Selecting one and continuing training creates a separate normal session with shop learning enabled again. Three-worker sessions use 510 or 1020 total transitions to keep full minibatches. Materials earned sum the net change during each wave, excluding shopping. Compare clear rates first. Lower raw damage or material totals can reflect shorter survival. Training KL and clip fraction measure update behavior, not gameplay quality. This compares two settings bundles in one training trial each and cannot isolate a single parameter.
+
 ## Quick start for manual telemetry
 
 You need Python 3.10 or later. The receiver uses only the standard library.

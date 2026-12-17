@@ -12,8 +12,11 @@ FRESH = f"From scratch  /  {ARMED} inputs"
 def models(root=Path("runs")):
     choices = {FRESH: None}
     found = []
-    for group in ("parallel", "ppo"):
-        for path in (root/group).glob("*/*.zip"):
+    for group in ("parallel", "ppo", "ab"):
+        pattern = "*/[AB]/latest.zip" if group == "ab" else "*/*.zip"
+        for path in (root/group).glob(pattern):
+            if group == "ab" and not (path.parent.parent/"summary.json").is_file():
+                continue
             if path.stem not in ("latest", "best") and not path.stem.startswith("step-"):
                 continue
             try:
@@ -26,6 +29,10 @@ def models(root=Path("runs")):
                 stamp = path.parent.name
                 kind = path.stem if path.stem in ("latest", "best") else "snapshot"
                 label = f"{count:,} steps  /  {size} inputs  /  {kind}  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
+                if group == "ab":
+                    variant = "A Original" if path.parent.name == "A" else "B Lower rate"
+                    stamp = path.parent.parent.name
+                    label = f"{variant}  /  {count:,} steps  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
                 found.append((path.stat().st_mtime_ns, label, path))
             except (OSError, KeyError, ValueError, IndexError, TypeError, zipfile.BadZipFile):
                 continue

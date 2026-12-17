@@ -56,7 +56,8 @@ def prior(state, offer):
 
 
 class BuildPolicy:
-    def __init__(self, folder, resume=None):
+    def __init__(self, folder, resume=None, frozen=False):
+        self.frozen = frozen
         self.lock = threading.Lock()
         self.log = folder / "choices.jsonl"
         self.weights = {}
@@ -87,14 +88,16 @@ class BuildPolicy:
         state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
         with self.lock:
             scores = [prior(state, o) + self.predict(features(state, o)) for o in state["offers"]]
-            explore = random.random() < 0.15
+            explore = not self.frozen and random.random() < 0.15
             legal = [i for i, o in enumerate(state["offers"]) if o.get("available", True)]
             best = max(scores[i] for i in legal)
             candidates = [i for i in legal if explore or scores[i] == best]
-            state.update(index=random.choice(candidates), explore=explore, scores=scores)
+            state.update(index=candidates[0] if self.frozen else random.choice(candidates), explore=explore, scores=scores)
         return state
 
     def learn(self, worker, decisions, result, outcome):
+        if self.frozen:
+            return
         # Use the confirmed wallet before the next wave, excluding shopping costs.
         earned = result["gold"] - decisions[-1]["wallet"]
         key = "/".join(str(result[k]) for k in ("character", "weapon", "difficulty", "wave"))

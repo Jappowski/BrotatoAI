@@ -192,6 +192,8 @@ class Dashboard:
         self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
         self.resume_btn = self.button("Resume", self.resume, GRID, INK)
+        self.results_btn = self.button("A/B results", self.comparison, GRID, INK)
+        self.results_btn.place(relx=1, rely=1, x=-24, y=-69, width=114, height=30, anchor="ne")
         self.monitor_btn = self.button("Live monitor", self.manual, GRID, INK)
         self.monitor_btn.place(relx=1, x=-24, y=18, width=120, height=32, anchor="ne")
         self.slider = tk.Scale(root, from_=0, to=len(SPEEDS)-1, resolution=1, showvalue=False,
@@ -261,6 +263,52 @@ class Dashboard:
             self.note.set(f"Continue with {ARMED} inputs. New connections start at zero. The source checkpoint stays intact.")
         else:
             self.note.set("New policy, random weights." if self.model.get() == FRESH else "Continue with saved weights and optimizer.")
+
+    def comparison(self):
+        from ab_eval import records
+        window = tk.Toplevel(self.root)
+        window.title("BrotatoAI  /  PPO experiment")
+        canvas = tk.Canvas(window, width=635, height=520, bg=BG, highlightthickness=0)
+        canvas.pack()
+        def label(x, y, value, color=INK, size=11, anchor="w"):
+            canvas.create_text(x, y, text=value, anchor=anchor, fill=color,
+                               font=("Segoe UI", size, "bold" if color != MUTED else "normal"))
+        latest = next(iter(sorted(Path("runs/ab").glob("*/summary.json"), reverse=True)), None)
+        if latest is None:
+            label(24, 42, "No completed comparison yet.")
+            label(24, 78, "See the README for the training and evaluation commands.", MUTED)
+            return
+        results = json.loads(latest.read_text())
+        config = json.loads((latest.parent / "experiment.json").read_text())
+        label(24, 30, "Frozen evaluation", INK, 16)
+        label(610, 30, f"{config['start']:,} + {config['steps']:,} steps per variant", MUTED, 10, "e")
+        label(24, 65, "Well-Rounded   /   SMG   /   Danger 3   /   Five waves   /   Fixed shop", MUTED, 10)
+        label(24, 107, "All attempts", MUTED)
+        rows = [("Full clears", "wins"), ("Mean waves cleared", "waves"), ("Damage per run", "damage"),
+                ("Materials earned per run", "earned"), ("Trees per run", "trees"),
+                ("Median training KL", "median_approx_kl"), ("Mean clip fraction", "clip_fraction")]
+        for j, (name, _) in enumerate(rows):
+            label(24, 142+29*j, name, MUTED)
+        colors = {"A": BLUE, "B": MINT}
+        for arm, x in [("A", 432), ("B", 610)]:
+            data = results[arm]
+            label(x, 107, "A   Original" if arm == "A" else "B   Lower rate", colors[arm], anchor="e")
+            for j, (_, key) in enumerate(rows):
+                value = f"{data[key]:.3f}" if j >= 5 else f"{data[key]:.2f}"
+                if key == "wins":
+                    value = f"{data[key]} / {data['runs']}"
+                label(x, 142+29*j, value, colors[arm], anchor="e")
+        label(24, 361, "Waves cleared by attempt", INK, 11)
+        label(610, 361, "0 to 5 waves", MUTED, 9, "e")
+        trials = [r for i in range(1, 5) for r in records(latest.parent / "eval" / f"runs-{i}.jsonl")]
+        trials.sort(key=lambda r: (r["run"], r["arena"]))
+        for arm in "AB":
+            points = [r["waves"] for r in trials if r["arm"] == arm]
+            width = 585 / max(1, len(points))
+            for j, waves in enumerate(points):
+                x = 24 + width * (j + (0.5 if arm == "B" else 0))
+                canvas.create_rectangle(x, 467-16*waves, x+width*0.42, 468, fill=colors[arm], outline="")
+        label(24, 495, "Independent games. The game random seed is not controlled.", MUTED, 10)
 
     def manual(self):
         subprocess.Popen([sys.executable, "-B", "visualizer.py"], cwd=Path(__file__).parent)
