@@ -1,0 +1,93 @@
+"""Shared contextual bandit for upgrades, loot and shopping."""
+import json
+import math
+import random
+import threading
+
+
+def features(state, offer):
+    """Interact each action with the stats and equipment known before taking it."""
+    name = offer["action"] + "/" + offer["id"]
+    vector = {name: 1.0, "action/" + offer["action"]: 0.5}
+    for key, value in state["stats"].items():
+        if value:
+            vector[f"{name}/{key}"] = math.tanh(value / 10) * 0.35
+    for item in state["weapons"] + state["items"]:
+        vector[f"{name}/with/{item}"] = 0.35
+    if offer["action"] not in ("discard", "go"):
+        for key, value in offer["effects"].items():
+            vector["effect/" + key] = math.tanh(value / 4)
+    vector["cost"] = offer["price"] / max(1, state["wallet"])
+    return vector
+
+
+def prior(state, offer):
+    if offer["action"] in ("go", "discard"):
+        return 0.0
+    score = 0.07 + 0.04 * offer.get("tier", 0)
+    if offer["id"].startswith("weapon_"):
+        score += 0.24 if len(state["weapons"]) < 6 else 0
+        score += 0.1 if offer["id"] in state["weapons"] else 0
+    for key in ("stat_armor", "stat_attack_speed", "stat_percent_damage", "stat_max_hp"):
+        score += 0.1 * math.tanh(offer["effects"].get(key, 0) / 3)
+    return score - 0.06 * offer["price"] / max(1, state["wallet"])
+
+
+class BuildPolicy:
+    def __init__(self, folder, resume=None):
+        self.lock = threading.Lock()
+        self.log = folder / "choices.jsonl"
+        self.weights = {}
+        self.updates = 0
+        self.baselines = {}
+        if resume:
+            path = resume.with_suffix(".build.json")
+            if path.exists():
+                data = json.loads(path.read_text())
+                self.weights = data["weights"]
+                self.updates = data["updates"]
+                self.baselines = data.get("baselines", {})
+
+    def save(self, checkpoint):
+        with self.lock:
+            tmp = checkpoint.with_suffix(".build.tmp")
+            tmp.write_text(json.dumps(dict(weights=self.weights, updates=self.updates, baselines=self.baselines)))
+            tmp.replace(checkpoint.with_suffix(".build.json"))
+
+    def predict(self, vector):
+        return sum(self.weights.get(key, 0) * v for key, v in vector.items())
+
+    def choose(self, row):
+        state = {k: row[k] for k in ("ms", "seq", "stats", "wallet", "weapons", "items", "offers")}
+        with self.lock:
+            scores = [prior(state, o) + self.predict(features(state, o)) for o in state["offers"]]
+            explore = random.random() < 0.15
+            best = max(scores)
+            candidates = [i for i, score in enumerate(scores) if explore or score == best]
+            state.update(index=random.choice(candidates), explore=explore, scores=scores)
+        return state
+
+    def learn(self, worker, decisions, result, outcome):
+        # Credit the whole basket once. Exclude money carried through the shop.
+        earned = result["gold"] - decisions[-1]["wallet"]
+        key = "/".join(str(result[k]) for k in ("character", "weapon", "difficulty", "wave"))
+        score = earned + 0.4 * result["kills"] + 10 * result["trees_destroyed"] - 5 * result["damage_taken"]
+        with self.lock:
+            # Compare clears with recent clears of the same wave and starting setup.
+            target = -1.0
+            if outcome == "cleared":
+                baseline = self.baselines.get(key, score)
+                target = math.tanh((score - baseline + 5) / 35)
+                self.baselines[key] = baseline + 0.1 * (score - baseline)
+            for state in decisions:
+                if len(state["offers"]) < 2:
+                    continue
+                vector = features(state, state["offers"][state["index"]])
+                error = target - self.predict(vector)
+                scale = 0.25 * error / sum(v*v for v in vector.values())
+                for key, value in vector.items():
+                    self.weights[key] = self.weights.get(key, 0) + scale * value
+                self.updates += 1
+            with self.log.open("a", encoding="utf-8") as log:
+                print(json.dumps(dict(worker=worker, decisions=decisions, outcome=outcome,
+                                      result=result, target=target, updates=self.updates)), file=log)

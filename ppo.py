@@ -108,6 +108,8 @@ class Progress:
             self.status = "Setting up wave" if hasattr(self, "job") else "Wave 1: press Ctrl+Shift+T"
         elif not row.get("ppo_hold"):
             self.status = "Watching PPO" if self.watch else "Collecting experience"
+        if row.get("training") and row.get("wave_ended"):
+            self.status = "Shopping" if row.get("wave") is None else "Wave complete"
         self.latest = (time.monotonic(), row)
 
 
@@ -144,7 +146,10 @@ class LiveEnv(BrotatoEnv):
         p = self.progress
         p.episodes += 1
         p.history = (*p.history[-49:], p.score)
-        record = {k: info["frame"].get(k) for k in (*SETUP, "gold", "damage_taken", "kills", "deaths")}
+        record = {k: info["frame"].get(k) for k in (*SETUP, "wave", "trees_destroyed", "gold", "damage_taken", "kills", "deaths")}
+        if self.session.decisions:
+            self.job["policy"].learn(self.job["index"], self.session.decisions, record, info["outcome"])
+            self.session.decisions.clear()
         record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
         record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
                       speed=p.speed, reward=round(p.score, 4))

@@ -4,6 +4,9 @@ var dashboard_started = false
 var dashboard_time = 0
 
 func dashboard_message(line):
+    if line.begins_with("PICK|"):
+        select_offer(line.split("|"))
+        return true
     if line.begins_with("START|") and line == "START|" + OS.get_environment("BROTATOAI_KEY"):
         if not dashboard_started and not dashboard_pending and not blocked:
             dashboard_pending = true
@@ -87,3 +90,122 @@ func dashboard_tick():
     if tree.change_scene(menu.game_scene) != OK:
         training_error = "Cannot start the first wave."
         dashboard_pending = false
+
+var trees_destroyed = 0
+var offer_buttons = []
+var offer_seq = -1
+var picked_seq = -1
+var next_pick = 0
+var entering_wave = false
+
+func begin_arena():
+    trees_destroyed = 0
+    offer_buttons.clear()
+    if entering_wave and training:
+        authorized_arena = arena_id
+    entering_wave = false
+
+func between_waves():
+    return dashboard_started and wave_ended and not run_lost and not blocked
+
+func watch_trees(spawner):
+    var neutrals = spawner.get("neutrals")
+    if typeof(neutrals) == TYPE_ARRAY:
+        for obj in neutrals:
+            if is_instance_valid(obj) and (obj.filename.get_file() == "tree.tscn" or obj.name.to_lower().begins_with("tree")):
+                watch(obj, "died", "tree_died")
+
+func tree_died(_tree, args):
+    var scene = get_tree().current_scene
+    if wave_ended or not is_instance_valid(scene) or scene.get_instance_id() != arena_id:
+        return
+    if not scene.get("_cleaning_up") and args != null and not args.cleaning_up and args.enemy_killed_by_player:
+        trees_destroyed += 1
+        note("tree")
+
+func build_frame(data):
+    data.trees_destroyed = trees_destroyed
+    if not training or reset_pending:
+        return
+    var run = get_node("/root/RunData")
+    var utils = get_node("/root/Utils")
+    var stats = {}
+    for stat in get_node("/root/ItemService").stats:
+        stats[stat.stat_name] = utils.get_stat(stat.stat_hash, 0)
+    var names = get_node("/root/Keys").hash_to_string
+    var effects = run.get_player_effects(0)
+    for key in effects:
+        var value = effects[key]
+        if typeof(value) in [TYPE_INT, TYPE_REAL, TYPE_BOOL] and value and names.has(key) and not stats.has(names[key]):
+            stats[names[key]] = value
+    stats.stat_materials = run.get_player_gold(0)
+    stats.stat_levels = run.players_data[0].current_level
+    data.stats = stats
+    data.picked_seq = picked_seq
+    var player_data = run.players_data[0]
+    data.weapons = []
+    data.items = []
+    for weapon in player_data.weapons:
+        data.weapons.append(weapon.my_id)
+    for item in player_data.items:
+        data.items.append(item.my_id)
+    data.wallet = run.get_player_gold(0)
+    offer_buttons.clear()
+    var scene = get_tree().current_scene
+    if not between_waves() or entering_wave or not is_instance_valid(scene) or OS.get_ticks_msec() < next_pick:
+        return
+    var panel = scene if scene.name == "Shop" else scene.get_node_or_null("UI/UpgradesUI")
+    if panel != null and panel.is_visible_in_tree():
+        data.offers = []
+        scan_offers(panel, data.offers, scene.name == "Shop")
+        offer_seq = sequence
+
+func scan_offers(node, offers, shop):
+    if node is CanvasItem and not node.is_visible_in_tree():
+        return
+    if node is BaseButton and not node.disabled and node.get("active") != false:
+        var actions = {"BuyButton":"buy", "GoButton":"go"} if shop else {"ChooseButton":"upgrade", "TakeButton":"take", "DiscardButton":"discard"}
+        if actions.has(node.name):
+            var action = actions[node.name]
+            var offer = {"action":action, "id":action, "price":0, "effects":{}}
+            if action != "go":
+                var field = "item_data" if shop else ("upgrade_data" if action == "upgrade" else "_item_data")
+                var box = node.get_parent()
+                while box != null and box.get(field) == null:
+                    box = box.get_parent()
+                if box == null:
+                    return
+                var resource = box.get(field)
+                offer.id = resource.my_id
+                offer.tier = resource.tier
+                if shop:
+                    var player = get_node("/root/RunData").players_data[0]
+                    if resource.my_id.begins_with("weapon_") and player.weapons.size() >= 6:
+                        return
+                    offer.price = box.value
+                    if not box.active or box.value > get_node("/root/RunData").get_player_gold(0):
+                        return
+                for effect in resource.effects:
+                    if typeof(effect.value) in [TYPE_INT, TYPE_REAL]:
+                        offer.effects[effect.key] = offer.effects.get(effect.key, 0) + effect.value
+            offers.append(offer)
+            offer_buttons.append(node)
+    for child in node.get_children():
+        scan_offers(child, offers, shop)
+
+func select_offer(parts):
+    if parts.size() != 3 or not training or not between_waves() or parts[1] != str(offer_seq):
+        return
+    if not parts[2].is_valid_integer():
+        return
+    var index = int(parts[2])
+    if index < 0 or index >= offer_buttons.size():
+        return
+    var button = offer_buttons[index]
+    if not is_instance_valid(button) or not button.is_visible_in_tree() or button.disabled or button.get("active") == false:
+        return
+    picked_seq = offer_seq
+    entering_wave = button.name == "GoButton"
+    offer_buttons.clear()
+    next_pick = OS.get_ticks_msec() + 400
+    button.emit_signal("pressed")

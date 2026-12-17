@@ -50,7 +50,7 @@ def run_group(args, views, tempo):
     for index, p in enumerate(views, 1):
         p.status = "Launching"
         job = dict(index=index, key=secrets.token_hex(24), setup=args.setup,
-                   tempo=tempo, deadline=time.monotonic()+90)
+                   waves=args.waves, tempo=tempo, deadline=time.monotonic()+90)
         job["launch"] = functools.partial(launch_dashboard, index, job)
         p.job = job
     worker(args, views)
@@ -78,6 +78,8 @@ class Dashboard:
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.pointer = None
+        self.tiles = {}
+        self.canvas.bind("<Button-1>", self.inspect)
         self.canvas.bind("<Motion>", lambda event: setattr(self, "pointer", (event.x, event.y)))
         self.canvas.bind("<Leave>", lambda _: setattr(self, "pointer", None))
         self.buttons = []
@@ -91,6 +93,8 @@ class Dashboard:
         self.character.bind("<<ComboboxSelected>>", self.on_character)
         self.danger = self.combo(582, 93, [str(i) for i in range(6)])
         self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000"])
+        self.waves = self.combo(818, 54, ["1", "2", "3", "4", "5"])
+        self.waves.current(2)
         self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
         self.resume_btn = self.button("Resume", self.resume, GRID, INK)
@@ -170,6 +174,7 @@ class Dashboard:
             steps = max(1, self.saved_target - checkpoint_steps(checkpoint))
         if checkpoint:
             setup = self.args.setup
+            self.waves.set(str(self.args.waves))
             self.select(self.args.workers)
             self.character.set(self.last_choices[0])
             self.on_character(None)
@@ -181,7 +186,7 @@ class Dashboard:
             self.model.set(next(name for name, path in self.choices.items() if path == checkpoint))
         self.last_choices = (self.character.get(),self.weapon.get(),self.danger.get())
         self.args = argparse.Namespace(workers=self.count.get(), setup=setup, resume=checkpoint,
-                                       speed=self.tempo[0], steps=steps, watch=None)
+                                       speed=self.tempo[0], waves=int(self.waves.get()), steps=steps, watch=None)
         self.views = make_views(self.args)
         self.checkpoint = None
         self.resume_btn.place_forget()
@@ -220,6 +225,47 @@ class Dashboard:
         else:
             self.root.destroy()
 
+    def inspect(self, event):
+        for i, (x, y, w, h) in self.tiles.items():
+            if i < len(self.views) and x <= event.x < x+w and y <= event.y < y+h:
+                break
+        else:
+            return
+        window = tk.Toplevel(self.root)
+        window.title(f"Arena {i+1}  /  Build and stats")
+        window.geometry("505x655")
+        scroll = ttk.Scrollbar(window)
+        scroll.pack(side="right", fill="y")
+        body = tk.Text(window, bg=PANEL, fg=INK, font=("Consolas", 10), wrap="word",
+                       padx=14, pady=12, yscrollcommand=scroll.set)
+        body.pack(fill="both", expand=True)
+        scroll.configure(command=body.yview)
+        body.tag_configure("heading", foreground=MINT, spacing1=10, spacing3=4)
+
+        def refresh():
+            if i < len(self.views) and self.views[i].latest:
+                view = self.views[i]
+                row = view.latest[1]
+                if row.get("stats"):
+                    pos = body.yview()[0]
+                    body.configure(state="normal")
+                    body.delete("1.0", "end")
+                    job = view.job
+                    updates = getattr(job.get("policy"), "updates", 0)
+                    body.insert("end", f"Materials {row['wallet']}     Shared build updates {updates}\n")
+                    groups = [("Recent choices, newest first", reversed(job.get("recent", ()))),
+                              ("Equipment", row["weapons"] + row["items"]),
+                              ("Stats and active modifiers", [
+                                  f"{k.removeprefix('stat_').replace('_', ' ').title():<36} {v}"
+                                  for k, v in row["stats"].items() if v is not None])]
+                    for label, lines in groups:
+                        body.insert("end", label + "\n", "heading")
+                        body.insert("end", ("\n".join(lines) or "-") + "\n")
+                    body.configure(state="disabled")
+                    body.yview_moveto(pos)
+            window.after(350, refresh)
+        refresh()
+
     def tick(self):
         if self.thread and not self.thread.is_alive():
             self.finish()
@@ -235,11 +281,12 @@ class Dashboard:
         w, h = c.winfo_width(), c.winfo_height()
         if w >= 1000:
             c.delete("all")
+            self.tiles.clear()
             self.label(24, 34, "BrotatoAI", INK, 18, True)
             self.label(164, 35, "TRAINING DASHBOARD", MUTED, 10, True)
             self.label(365, 35, "MODEL", BLUE, 10, True)
             c.create_line(24, 66, w-24, 66, fill=GRID)
-            for x, name in [(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"ADD STEPS" if self.model.get() != FRESH else "TOTAL STEPS")]:
+            for x, name in [(818,"WAVES"),(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"ADD STEPS" if self.model.get() != FRESH else "TOTAL STEPS")]:
                 self.label(x, 87, name, MUTED, 9, True)
             speed = self.tempo[0]
             self.label(24, 172, f"Speed    {speed:g}x", MINT, 12, True)
@@ -250,6 +297,7 @@ class Dashboard:
             chart_width = min(300, int(w*0.215))
             self.chart(w-chart_width-24, 203, chart_width, h-285)
             for i, (x, y, cw, ch) in enumerate(cells(self.count.get(), w-60-chart_width, h-285)):
+                self.tiles[i] = (x+24, y+203, cw, ch)
                 self.tile(i, x+24, y+203, cw, ch)
             for i, (name, label, color) in enumerate(LAYERS):
                 x = 33+i*114
@@ -257,7 +305,7 @@ class Dashboard:
                 self.label(x+13, h-53, label, MUTED, 9)
             status = self.note.get()
             if self.thread and all(v.latest for v in self.views):
-                status = "Shared PPO   /   Ctrl+Shift+K in a game stops all workers   /   White arrows show selected actions"
+                status = "Click a map for stats and choices   /   Ctrl+Shift+K in a game stops all workers   /   White arrows show selected actions"
             self.label(24, h-22, status[:124], GOLD if self.views and self.views[0].error else MUTED, 10)
         self.root.after(55 if self.thread else 120, self.tick)
 
@@ -314,7 +362,7 @@ class Dashboard:
         p = self.views[i] if i < len(self.views) else None
         d = p.latest[1] if p and p.latest else {}
         c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
-        self.label(x+14, y+20, f"ARENA  {i+1:02d}", BLUE, 10, True)
+        self.label(x+14, y+20, f"#{i+1}   Wave {d.get('wave') or '-'}   Trees {d.get('trees_destroyed', 0)}", BLUE, 10, True)
         status = p.status if p else "Ready"
         self.label(x+w-14, y+20, status, MINT if d.get("training") and self.thread else MUTED, 10, True, "e")
         player = (d.get("players") or [{}])[0]
@@ -360,7 +408,7 @@ class Dashboard:
         rate = p.motion.get("decisions_per_game_second") if p else None
         metrics = [("Episode",p.episodes+int(bool(self.thread)) if p else "-"),
                    ("HP",f"{player.get('hp','-')} / {player.get('max_hp','-')}"),
-                   ("Kills / gold",f"{d.get('kills',0)} / {d.get('gold',0)}"),
+                   ("Kills / gold",f"{d.get('kills',0)} / {d.get('wallet',d.get('gold',0))}"),
                    ("Reward",f"{p.score:+.2f}" if p else "-"),
                    ("Actions / game s",f"{rate:.1f}" if rate else "-"),
                    ("Speed",f"{d.get('speed',self.tempo[0]):g}x")]

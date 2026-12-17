@@ -85,7 +85,7 @@ class BrotatoEnv(gym.Env):
                 game.dashboard = True
                 game.client.sendall(f"START|{self.job['key']}\n".encode("ascii"))
             self.connection = context
-            self.session = Episodes(game, self.speed)
+            self.session = Episodes(game, self.speed, getattr(self, "job", None))
         frame = self.session.reset()
         self.previous = (0, 0)
         return self.encode(frame), {"frame": frame}

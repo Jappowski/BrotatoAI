@@ -51,6 +51,15 @@ def prepare(game, index, dashboard=False):
         code = code.replace("        Engine.time_scale = speed", "        Engine.time_scale = speed\n        sample_ms = int(round(100.0 / speed))")
         code = code.replace("if interval < PERIOD_MS and", "if hold_until == 0 and")
         code = code.replace("    data.arena_id = arena_id", "    data.dashboard_worker = " + str(index) + "\n    data.arena_id = arena_id")
+        # Only isolated dashboard clients may follow the game into the shop.
+        code = code.replace('run.get("current_wave") != 1', 'run.get("current_wave") < 1')
+        code = code.replace("if training and not reset_pending and (not valid_run()",
+                            "if training and not reset_pending and not between_waves() and (not valid_run()")
+        code = code.replace("        training_gold = 0", "        begin_arena()\n        training_gold = 0")
+        code = code.replace("    data.arena_id = arena_id", "    build_frame(data)\n    data.arena_id = arena_id")
+        code = code.replace('    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:',
+                            '    watch_trees(spawner)\n    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:')
+        code = code.replace("hold_until = now + 10000", "hold_until = now + 35000")
         code += "\n" + Path(__file__).with_name("dashboard_worker.gd").read_text(encoding="utf-8")
     config = (f'[application]\nconfig/use_custom_user_dir=true\n'
               f'config/custom_user_dir_name="BrotatoAI/{folder.name}"\n'

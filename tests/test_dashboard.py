@@ -41,6 +41,9 @@ class DashboardTests(unittest.TestCase):
                     code = next(folder.glob("dashboard-*.gd")).read_text()
                     self.assertIn(f"const PORT = {27860+i}", code)
                     self.assertIn("dashboard_message(line)", code)
+                    self.assertIn("    watch_trees(spawner)", code)
+                    self.assertIn("    build_frame(data)", code)
+                    self.assertIn("and not between_waves()", code)
                     self.assertIn("100.0 / speed", code)
                 normal = prepare(game, 1).parent
                 self.assertNotIn("dashboard_message", (normal / "mod_main.gd").read_text())

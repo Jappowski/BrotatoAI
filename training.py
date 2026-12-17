@@ -1,4 +1,4 @@
-"""First-wave episodes over the live TCP connection. No dependencies for baseline runs."""
+"""Wave episodes over the live TCP connection. No dependencies for baseline runs."""
 import argparse
 import json
 import math
@@ -20,16 +20,19 @@ def outcome(frame):
 
 
 def reward(before, after):
+    trees = max(0, after.get("trees_destroyed", 0) - before.get("trees_destroyed", 0))
     gain = after["gold"] - before["gold"]
     hits = after["damage_taken"] - before["damage_taken"]
     kills = after["kills"] - before["kills"]
     elapsed = max(0, (before.get("time_left") or 0) - (after.get("time_left") or 0))
     bonus = {"death": -10, "cleared": 10}.get(outcome(after), 0)
-    return 0.1 * min(elapsed, 1) + 0.25 * gain + 0.1 * kills - hits + bonus
+    return 0.1 * min(elapsed, 1) + 2.5 * trees + 0.25 * gain + 0.1 * kills - hits + bonus
 
 
 class Episodes:
-    def __init__(self, game, speed=1):
+    def __init__(self, game, speed=1, job=None):
+        self.job = job or {}
+        self.decisions = []
         if not 1 <= speed <= 10:
             raise ValueError("Speed must be between 1 and 10.")
         self.game = game
@@ -51,11 +54,14 @@ class Episodes:
                     raise RuntimeError(old["training_error"])
                 if old["training"] and old["control_ready"]:
                     break
-        if old["wave"] != 1 or not old["training"]:
+        limit = self.job.get("waves", 1)
+        if not old["training"] or old["wave"] not in range(1, limit + 1):
             raise RuntimeError("First-wave training is not armed.")
         setup = tuple(old.get(k) for k in ("character", "weapon", "difficulty"))
         if self.setup is None:
             self.setup = setup
+        if outcome(old) == "cleared" and old["wave"] < limit:
+            return self.advance(old)
         self.game.client.sendall(f"RESET|{old['arena_id']}|{old['ms']}\n".encode("ascii"))
         deadline = time.monotonic() + 10
         for row in self.stream:
@@ -67,6 +73,32 @@ class Episodes:
                 self.frame = row
                 return row
         raise ConnectionError("No new arena received.")
+
+    def advance(self, old):
+        deadline = time.monotonic() + 27
+        pending = None
+        for row in self.stream:
+            if not row.get("training") or time.monotonic() > deadline:
+                raise RuntimeError(row.get("training_error") or "Upgrade or shop transition timed out.")
+            if pending and row.get("picked_seq") == pending["seq"]:
+                self.decisions.append(pending)
+                pick = pending["offers"][pending["index"]]
+                if pick["action"] != "go":
+                    label = f"{pick['action'].title()}  {pick['id']}  ({pick['price']})"
+                    self.job["recent"] = (*self.job.get("recent", ())[-9:], label)
+                pending = None
+            if row["arena_id"] != old["arena_id"] and row["control_ready"]:
+                if row["wave"] != old["wave"] + 1 or self.setup != tuple(
+                        row.get(k) for k in ("character", "weapon", "difficulty")):
+                    raise RuntimeError("Unexpected wave or loadout after shopping.")
+                self.frame = row
+                return row
+            if row.get("offers") and (not pending or row["ms"] - pending["ms"] > 500):
+                if len(self.decisions) >= 24:
+                    raise RuntimeError("Too many choices between waves.")
+                pending = self.job["policy"].choose(row)
+                self.game.client.sendall(f"PICK|{row['seq']}|{pending['index']}\n".encode("ascii"))
+        raise ConnectionError("Lost connection between waves.")
 
     def hold(self, enabled, allow_terminal=False):
         prior = self.frame

@@ -20,6 +20,29 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(outcome(sample(deaths=1, wave_ended=True)), "death")
         self.assertEqual(outcome(sample(wave_ended=True)), "cleared")
 
+    def test_tree_bonus_only_once(self):
+        tree = sample(trees_destroyed=1)
+        self.assertEqual(reward(sample(), tree), 10 * reward(sample(), sample(gold=3)))
+        self.assertEqual(reward(tree, tree), 0)
+        self.assertEqual(reward(tree, sample(wave_ended=True, trees_destroyed=1)), 10)
+
+    def test_shop_ack_and_wave_limit(self):
+        game = Mock()
+        policy = Mock()
+        policy.choose.side_effect = lambda row: dict(row, index=0)
+        shop = sample(wave=None, wave_ended=True, control_ready=False, seq=3,
+                      offers=[dict(id="go", action="go")])
+        second = sample(arena_id=2, wave=2, seq=5, picked_seq=3, gold=0)
+        game.states.return_value = iter([shop, dict(shop, seq=4), second, sample(arena_id=3)])
+        session = Episodes(game, job=dict(waves=2, policy=policy))
+        session.frame = sample(wave_ended=True)
+        self.assertEqual(session.reset(), second)
+        game.client.sendall.assert_called_once_with(b"PICK|3|0\n")
+        self.assertEqual(len(session.decisions), 1)
+        session.frame = dict(second, wave_ended=True)
+        self.assertEqual(session.reset()["wave"], 1)
+        game.client.sendall.assert_called_with(b"RESET|2|50\n")
+
     def test_wrong_wave(self):
         game = Mock()
         game.states.return_value = iter([sample(wave=2)])

@@ -15,6 +15,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
 from brotato_env import RICH, LEGACY
+from build_policy import BuildPolicy
 from training import outcome, reward
 from ppo import LiveEnv, Progress, PPO, save, checkpoint_steps
 
@@ -157,6 +158,12 @@ class ArenaGroup(DummyVecEnv):
                 thread.shutdown()
 
 
+def checkpoint(model, folder, name, group):
+    save(model, folder, name)
+    if hasattr(group, "policy"):
+        group.policy.save(folder / name)
+
+
 class SharedUpdates(BaseCallback):
     def __init__(self, group, folder):
         super().__init__()
@@ -184,14 +191,14 @@ class SharedUpdates(BaseCallback):
             score = mean(self.recent)
             self.logger.record("arena/mean_reward_10", score)
             if score > self.best:
-                save(self.model, self.folder, "best.zip")
+                checkpoint(self.model, self.folder, "best.zip", self.group)
                 self.best = score
 
     def _on_rollout_start(self):
         if self.waiting:
-            save(self.model, self.folder, "latest.zip")
+            checkpoint(self.model, self.folder, "latest.zip", self.group)
             if self.num_timesteps // 5000 != self.bucket:
-                save(self.model, self.folder, f"step-{self.num_timesteps}.zip")
+                checkpoint(self.model, self.folder, f"step-{self.num_timesteps}.zip", self.group)
             self.model._last_obs[:] = self.group.sync(False)
             self.waiting = False
             self.group.held = False
@@ -218,13 +225,16 @@ def train(args, views, folder):
         p.goal = p.target = offset + args.steps
         p.status = "Waiting for Brotato"
     (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
-        workers=len(views), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
+        workers=len(views), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
     print("Parallel run:", folder.resolve())
     with ExitStack() as stack:
         logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open("x", encoding="utf-8")) for i in range(1, len(views)+1)]
         group = ArenaGroup(views, logs)
         stack.callback(group.close)
         if hasattr(views[0], "job"):
+            group.policy = BuildPolicy(folder, args.resume)
+            for view in views:
+                view.job["policy"] = group.policy
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
         if model is not None:
             if model.n_envs != group.num_envs:
@@ -244,7 +254,7 @@ def train(args, views, folder):
             for p in views:
                 p.updates = model._n_updates // model.n_epochs
             if group.samples:
-                save(model, folder, "latest.zip")
+                checkpoint(model, folder, "latest.zip", group)
 
 
 def worker(args, views):
