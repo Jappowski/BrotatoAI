@@ -98,9 +98,13 @@ var picked_seq = -1
 var next_pick = 0
 var entering_wave = false
 var rerolls = 0
+var wave_origin = 0.0
+var combat_time = 0.0
 
 func begin_arena():
     rerolls = 0
+    wave_origin = sim_seconds
+    combat_time = 0.0
     trees_destroyed = 0
     offer_buttons.clear()
     if entering_wave and training:
@@ -125,6 +129,51 @@ func tree_died(_tree, args):
         trees_destroyed += 1
         note("tree")
 
+func attack_interval(s, base, multiplier):
+    if base:
+        return s.get_base_cooldown_value(s, multiplier)
+    return s.get_cooldown_value(0, multiplier)
+
+func weapon_values(s, base = false):
+    var scales = {}
+    var names = get_node("/root/Keys").hash_to_string
+    for pair in s.scaling_stats:
+        var key = names.get(pair[0], str(pair[0]))
+        scales[key] = scales.get(key, 0.0) + pair[1]
+    var period = attack_interval(s, base, 1.0)
+    if s.additional_cooldown_every_x_shots > 0 and s.additional_cooldown_multiplier > 0:
+        period += (attack_interval(s, base, s.additional_cooldown_multiplier) - period) / s.additional_cooldown_every_x_shots
+    var result = {"damage":s.damage, "interval":period, "min_range":s.min_range,
+        "range":s.max_range, "crit":s.crit_chance, "multiplier":s.crit_damage,
+        "accuracy":s.accuracy, "lifesteal":s.lifesteal, "knockback":s.knockback,
+        "scaling":scales, "shots":1, "piercing":0, "bounce":0}
+    result.reload_every = s.additional_cooldown_every_x_shots
+    result.reload_multiplier = s.additional_cooldown_multiplier
+    if s.get("nb_projectiles") != null:
+        result.shots = s.nb_projectiles
+        for field in ["piercing", "bounce", "piercing_dmg_reduction", "bounce_dmg_reduction", "projectile_speed", "projectile_spread"]:
+            result[field] = s.get(field)
+    return result
+
+func weapon_info(w, live = null):
+    var ranged = w.stats.get("nb_projectiles") != null
+    var effective = live
+    if effective == null:
+        # Match the game's weapon initialization without equipping the candidate.
+        var service = get_node("/root/WeaponService")
+        var args = service._init_stats_args_service.get_script().new()
+        args.sets = w.sets
+        args.effects = w.effects
+        if ranged:
+            effective = service.init_ranged_stats(w.stats, 0, false, args)
+        else:
+            effective = service.init_melee_stats(w.stats, 0, args)
+    var result = {"id":w.my_id, "tier":w.tier, "ranged":ranged, "live":live != null,
+        "base":weapon_values(w.stats, true), "current":weapon_values(effective), "sets":[]}
+    for tag in w.sets:
+        result.sets.append(tag.my_id)
+    return result
+
 func build_frame(data):
     data.trees_destroyed = trees_destroyed
     if not training or reset_pending:
@@ -147,7 +196,23 @@ func build_frame(data):
     var player_data = run.players_data[0]
     data.weapons = []
     data.items = []
+    data.loadout = []
+    var active = {}
+    var arena = get_tree().current_scene
+    if not wave_ended and is_instance_valid(arena) and arena.get_instance_id() == arena_id:
+        combat_time = max(0.0, sim_seconds - wave_origin)
+        var actors = arena.get("_players")
+        if typeof(actors) == TYPE_ARRAY and actors.size() == 1 and is_instance_valid(actors[0]):
+            var equipped = actors[0].get("current_weapons")
+            if typeof(equipped) == TYPE_ARRAY:
+                for instance in equipped:
+                    if is_instance_valid(instance) and instance.get("current_stats") != null:
+                        active[instance.weapon_pos] = instance.current_stats
     for weapon in player_data.weapons:
+        var details = weapon_info(weapon, active.get(data.weapons.size()))
+        details.dealt = weapon.dmg_dealt_last_wave
+        details.elapsed = combat_time
+        data.loadout.append(details)
         data.weapons.append(weapon.my_id)
     for item in player_data.items:
         data.items.append(item.my_id)
@@ -171,6 +236,8 @@ func build_frame(data):
                 if not weapon.my_id in seen and run.can_combine(weapon, 0) and not stats.get("lock_current_weapons", false):
                     seen.append(weapon.my_id)
                     data.offers.append({"action":"combine", "id":weapon.my_id, "price":0, "effects":{}, "tier":weapon.tier})
+                    if weapon.upgrades_into != null:
+                        data.offers.back()["weapon"] = weapon_info(weapon.upgrades_into)
                     offer_buttons.append(weapon)
         offer_seq = sequence
 
@@ -203,6 +270,7 @@ func scan_offers(node, offers, shop):
                 if shop:
                     var player = get_node("/root/RunData").players_data[0]
                     if resource.my_id.begins_with("weapon_"):
+                        offer.weapon = weapon_info(resource)
                         offer.sets = []
                         for tag in resource.sets:
                             offer.sets.append(tag.my_id)

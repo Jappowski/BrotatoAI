@@ -4,7 +4,9 @@ from pathlib import Path
 import zipfile
 from statistics import mean
 
-FRESH = "From scratch  /  391 inputs"
+from weapon_math import ARMED
+
+FRESH = f"From scratch  /  {ARMED} inputs"
 
 
 def models(root=Path("runs")):
@@ -19,7 +21,7 @@ def models(root=Path("runs")):
                     meta = json.loads(archive.read("data"))
                 size = int(meta["observation_space"]["_shape"][0])
                 count = int(meta["num_timesteps"])
-                if size not in (167, 391):
+                if size not in (167, 391, ARMED):
                     continue
                 stamp = path.parent.name
                 kind = path.stem if path.stem in ("latest", "best") else "snapshot"

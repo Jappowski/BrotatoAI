@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from clients import launch_dashboard
+from weapon_math import ARMED, dps, measured
 from progress_chart import models, recent_records, series, METRICS, moving_average, FRESH
 from visualizer import BG, PANEL, GRID, INK, MUTED, MINT, BLUE, RED, GOLD, LAYERS, projection, Monitor
 
@@ -36,6 +37,38 @@ def offer_name(offer):
     return name.replace("_", " ").title().replace("Smg", "SMG")
 
 
+def weapon_lines(w):
+    base, now = w["base"], w["current"]
+    kind = "Ranged" if w["ranged"] else "Melee"
+    yield f"{w['id']}  /  {kind}  /  Tier {w['tier']+1}"
+    yield "  " + ", ".join(tag.removeprefix("set_").title() for tag in w["sets"])
+    observed = measured(w)
+    yield f"  Direct DPS estimate {dps(now):.1f}" + (f"   Wave DPS {observed:.1f}" if observed is not None else "")
+    if now.get("reload_every", -1) > 0:
+        yield f"  Reload every {now['reload_every']} attacks  x{now['reload_multiplier']:g}"
+    yield f"  {'Stat':<24}{'Base':>9}{'Current':>10}"
+    for label, key in [("Damage", "damage"), ("Attack interval (s)", "interval"), ("Range", "range"),
+                       ("Minimum range", "min_range"), ("Crit chance", "crit"), ("Crit multiplier", "multiplier"),
+                       ("Accuracy", "accuracy"), ("Knockback", "knockback"), ("Life steal", "lifesteal"),
+                       ("Projectiles", "shots"), ("Piercing", "piercing"), ("Bounces", "bounce"),
+                       ("Projectile speed", "projectile_speed"), ("Spread", "projectile_spread"),
+                       ("Pierce reduction", "piercing_dmg_reduction"), ("Bounce reduction", "bounce_dmg_reduction")]:
+        if key in now and (key != "shots" or w["ranged"]):
+            fmt = ".1%" if key in ("crit", "accuracy", "lifesteal", "piercing_dmg_reduction", "bounce_dmg_reduction") else ".4g"
+            yield f"  {label:<24}{format(base[key], fmt):>9}{format(now[key], fmt):>10}"
+    yield "  Damage scaling"
+    for k in sorted(set(base["scaling"]) | set(now["scaling"])):
+        label = k.removeprefix("stat_").replace("_", " ").title()
+        yield f"  {label:<24}{base['scaling'].get(k, 0):>9.0%}{now['scaling'].get(k, 0):>10.0%}"
+    yield ""
+
+
+def delta_label(change):
+    pct = change["percent"]
+    relative = f" ({pct:+.1f}%)" if pct is not None else ""
+    return f"Est. DPS {change['dps']:+.1f}{relative}   Range {change['reach']:+g}"
+
+
 def details(shop):
     for state in reversed(shop):
         mode = "Exploration" if state["explore"] else "Policy"
@@ -44,6 +77,10 @@ def details(shop):
             mark = ">" if i == state["index"] else " "
             score = f"{state['scores'][i]:+.2f}" if offer.get("available", True) else "N/A"
             yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {offer['price']:3}  {score}"
+            if offer.get("forecast"):
+                yield "    " + delta_label(offer["forecast"])
+            if offer.get("weapon"):
+                yield from weapon_lines(offer["weapon"])
         yield ""
 
 
@@ -93,6 +130,7 @@ class Dashboard:
         self.closing = False
         self.tempo = [2]
         self.count = tk.IntVar(value=2)
+        self.ranges = tk.BooleanVar(value=False)
         self.vectors = tk.BooleanVar(value=True)
         self.note = tk.StringVar(value="Dedicated arena profiles only. Start training replaces their current runs.")
         self.checkpoint = None
@@ -129,6 +167,9 @@ class Dashboard:
         tk.Checkbutton(root, variable=self.vectors, bg=BG, fg=INK, selectcolor=PANEL,
                        activebackground=BG, activeforeground=INK, text="Vectors",
                        font=("Segoe UI", 10)).place(relx=1, x=-25, y=155, anchor="ne")
+        tk.Checkbutton(root, variable=self.ranges, bg=BG, fg=INK, selectcolor=PANEL,
+                       activebackground=BG, activeforeground=INK, text="Ranges",
+                       font=("Segoe UI", 10)).place(x=589, y=155)
         self.choices = models()
         self.preview = recent_records()
         self.metric = ttk.Combobox(root, values=list(METRICS), state="readonly")
@@ -156,8 +197,8 @@ class Dashboard:
 
     def model_changed(self, _event=None):
         self.start_btn.configure(text="Start fresh" if self.model.get() == FRESH else "Continue training")
-        if "167 inputs" in self.model.get():
-            self.note.set("Legacy policy: trees and enemy types remain visible on the maps but are not model inputs.")
+        if "167 inputs" in self.model.get() or "391 inputs" in self.model.get():
+            self.note.set(f"Continue with {ARMED} inputs. New connections start at zero. The source checkpoint stays intact.")
         else:
             self.note.set("New policy, random weights." if self.model.get() == FRESH else "Continue with saved weights and optimizer.")
 
@@ -259,7 +300,7 @@ class Dashboard:
             return
         window = tk.Toplevel(self.root)
         window.title(f"Arena {i+1}  /  Build and stats")
-        window.geometry("505x655")
+        window.geometry("585x690")
         scroll = ttk.Scrollbar(window)
         scroll.pack(side="right", fill="y")
         body = tk.Text(window, bg=PANEL, fg=INK, font=("Consolas", 10), wrap="word",
@@ -279,12 +320,18 @@ class Dashboard:
                     job = view.job
                     updates = getattr(job.get("policy"), "updates", 0)
                     body.insert("end", f"Materials {row['wallet']}     Shared build updates {updates}\n")
-                    groups = [("Last visit   /   action, price, score", details(job.get("shop", ()))),
+                    gear = row.get("loadout", ())
+                    body.insert("end", f"Direct DPS estimate {sum(dps(w['current']) for w in gear):.1f}    "
+                                f"Wave DPS {sum(measured(w) or 0 for w in gear):.1f}\n")
+                    groups = [("Weapons   /   base and current scaling", (line for w in gear for line in weapon_lines(w))),
+                              ("Last visit   /   action, price, score", details(job.get("shop", ()))),
                               ("Recent choices, newest first", reversed(job.get("recent", ()))),
                               ("Equipment", row["weapons"] + row["items"]),
                               ("Stats and active modifiers", [
                                   f"{k.removeprefix('stat_').replace('_', ' ').title():<36} {v}"
                                   for k, v in row["stats"].items() if v is not None])]
+                    if row.get("wave_ended") and job.get("shop"):
+                        groups[0], groups[1] = groups[1], groups[0]
                     for label, lines in groups:
                         body.insert("end", label + "\n", "heading")
                         body.insert("end", ("\n".join(lines) or "-") + "\n")
@@ -413,7 +460,8 @@ class Dashboard:
             self.label(x+91, line, offer_name(offer)[:max(15,int((w-178)/8))], color, 9, j == selected)
             self.label(x+w-16, line, str(offer["price"]) if available else f"{offer['price']}  /  N/A",
                        color, 9, True, "e")
-        self.label(x+14, y+h-16, "Selected in green   /   Click for scores and history", MUTED, 9)
+        hint = delta_label(pick["forecast"]) if pick.get("forecast") else "Selected in green   /   Click for details"
+        self.label(x+14, y+h-16, hint, MUTED, 9)
 
     def tile(self, i, x, y, w, h):
         c = self.canvas
@@ -442,6 +490,20 @@ class Dashboard:
             a,b = x0+(x1-x0)*j/6, y0+(y1-y0)*j/6
             c.create_line(a,y0,a,y1,fill=GRID)
             c.create_line(x0,b,x1,b,fill=GRID)
+        if player and self.ranges.get():
+            rings = {(w["current"]["range"], w["ranged"]) for w in d.get("loadout", ())}
+            for radius, ranged in sorted(rings):
+                segment = []
+                for j in range(97):
+                    angle = j * math.tau / 96
+                    a, b = at(cx + radius*math.cos(angle), cy + radius*math.sin(angle))
+                    inside = x0 <= a <= x1 and y0 <= b <= y1
+                    if inside:
+                        segment.extend((a, b))
+                    if not inside or j == 96:
+                        if len(segment) >= 4:
+                            c.create_line(*segment, fill=BLUE if ranged else GOLD, dash=(4, 3))
+                        segment = []
         if not player:
             self.label((x0+x1)/2,(y0+y1)/2,"Waiting" if self.thread else "Preview",MUTED,10,True,"center")
         hovered = None

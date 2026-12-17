@@ -14,7 +14,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
-from brotato_env import RICH, LEGACY
+from brotato_env import RICH, LEGACY, ARMED
 from arena_ppo import ArenaPPO
 from build_policy import BuildPolicy
 from training import outcome, reward
@@ -226,14 +226,39 @@ class SharedUpdates(BaseCallback):
             p.updates = self.model._n_updates // self.model.n_epochs
 
 
+def migrate(old, new):
+    """Preserve both networks and Adam moments, zeroing only additional input columns."""
+    def expanded(value, template):
+        if value.shape == template.shape:
+            return value
+        if value.ndim != 2 or value.shape[0] != template.shape[0] or value.shape[1] >= template.shape[1]:
+            raise ValueError("Incompatible checkpoint architecture.")
+        return torch.nn.functional.pad(value, (0, template.shape[1] - value.shape[1]))
+
+    target = new.policy.state_dict()
+    new.policy.load_state_dict({k: expanded(v, target[k]) for k, v in old.policy.state_dict().items()})
+    optimizer = old.policy.optimizer.state_dict()
+    for group, dest in zip(optimizer["param_groups"], new.policy.optimizer.param_groups):
+        for index, parameter in zip(group["params"], dest["params"]):
+            state = optimizer["state"].get(index, {})
+            for key, tensor in state.items():
+                if isinstance(tensor, torch.Tensor) and tensor.ndim:
+                    state[key] = expanded(tensor, parameter)
+    new.policy.optimizer.load_state_dict(optimizer)
+    new.num_timesteps = old.num_timesteps
+    new._n_updates = old._n_updates
+    return new
+
+
 def train(args, views, folder):
     torch.set_num_threads(1)
     folder.mkdir(parents=True)
     tb = str(folder / "tensorboard")
     algorithm = ArenaPPO if hasattr(views[0], "job") else PPO
     model = algorithm.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
-    size = model.observation_space.shape[0] if model else RICH
-    if size not in (LEGACY, RICH):
+    source_size = model.observation_space.shape[0] if model else RICH
+    size = ARMED if algorithm is ArenaPPO else source_size
+    if source_size not in (LEGACY, RICH, ARMED):
         raise ValueError("Unsupported model inputs.")
     offset = model.num_timesteps if model else 0
     for p in views:
@@ -256,7 +281,7 @@ def train(args, views, folder):
             for view in views:
                 view.job["policy"] = group.policy
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
-        if model is not None:
+        if model is not None and size == source_size:
             if model.n_envs != group.num_envs:
                 model = algorithm.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
                                  n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
@@ -264,8 +289,9 @@ def train(args, views, folder):
             else:
                 model.set_env(group)
         else:
-            model = algorithm("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
+            fresh = algorithm("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
                         learning_rate=0.0003, tensorboard_log=tb, verbose=1)
+            model = migrate(model, fresh) if model is not None else fresh
         group.rollout = model.n_steps * group.num_envs
         try:
             model.learn(args.steps, callback=SharedUpdates(group, folder), reset_num_timesteps=not args.resume)

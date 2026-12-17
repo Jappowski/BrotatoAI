@@ -94,6 +94,8 @@ class Progress:
         if hasattr(self, "job"):
             if self.job.get("closing"):
                 raise InterruptedError()
+            if row.get("training") and row.get("control_ready") and "loadout" not in row:
+                raise RuntimeError("Weapon telemetry unavailable. Check the arena log.")
             if row.get("dashboard_worker") != self.job["index"]:
                 raise RuntimeError("Unexpected client on the dashboard port.")
             if not row.get("training") and time.monotonic() > self.job["deadline"]:

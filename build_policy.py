@@ -4,6 +4,8 @@ import math
 import random
 import threading
 
+from weapon_math import build_inputs, forecast
+
 
 def features(state, offer):
     """Interact each action with the stats and equipment known before taking it."""
@@ -28,6 +30,7 @@ def features(state, offer):
     if offer["action"] == "reroll":
         vector["reroll/count"] = state.get("rerolls", 0)
     vector["cost"] = offer["price"] / max(1, state["wallet"])
+    vector.update(build_inputs(state, offer))
     return vector
 
 
@@ -38,7 +41,10 @@ def prior(state, offer):
         return 0.22 if len(state["weapons"]) >= 6 else -0.15
     if offer["action"] == "reroll":
         return 0.08 - 0.4 * offer["price"] / max(1, state["wallet"]) - 0.04 * state.get("rerolls", 0)
+    change = offer.get("forecast")
     score = 0.07 + 0.04 * offer.get("tier", 0)
+    if change:
+        score += 0.12 * math.tanh((change["percent"] or 0) / 25)
     if offer["id"].startswith("weapon_"):
         score += 0.24 if len(state["weapons"]) < 6 else 0
         matches = max((state.get("sets", {}).get(tag, 0) for tag in offer.get("sets", [])), default=0)
@@ -76,6 +82,8 @@ class BuildPolicy:
 
     def choose(self, row):
         state = {k: row[k] for k in ("ms", "seq", "stats", "wallet", "weapons", "items", "offers")}
+        state["loadout"] = row.get("loadout", [])
+        state["offers"] = [dict(o, forecast=forecast(state, o)) for o in row["offers"]]
         state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
         with self.lock:
             scores = [prior(state, o) + self.predict(features(state, o)) for o in state["offers"]]

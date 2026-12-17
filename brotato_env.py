@@ -5,6 +5,7 @@ import gymnasium as gym
 import numpy as np
 from control import connect
 from training import Episodes
+from weapon_math import ARMED, inputs as weapon_inputs
 
 GROUPS = (("enemies", 12), ("projectiles", 12), ("materials", 6), ("healing", 2))
 
@@ -41,7 +42,7 @@ def observe(frame, size=LEGACY, previous=(0, 0)):
         for u in nearest:
             values.extend([1, (u["x"]-x)/1000, (u["y"]-y)/1000, u.get("vx", 0)/1000, u.get("vy", 0)/1000])
         values.extend([0] * (5*(count-len(nearest))))
-    if size == RICH:
+    if size in (RICH, ARMED):
         for foe in foes:
             values.extend(type_code(foe.get("kind")))
             values.append(health(foe))
@@ -51,6 +52,8 @@ def observe(frame, size=LEGACY, previous=(0, 0)):
             values.extend([1, (tree["x"]-x)/1000, (tree["y"]-y)/1000, health(tree)])
         values.extend([0] * (4 * (4-len(trees))))
         values.extend([p.get("vx", 0)/1000, p.get("vy", 0)/1000, *previous])
+    if size == ARMED:
+        values.extend(weapon_inputs(frame.get("loadout", [])))
     return np.clip(np.asarray(values, dtype=np.float32), -1, 1)
 
 
