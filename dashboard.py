@@ -35,8 +35,20 @@ def offer_name(offer):
         return "Next wave"
     if action == "reroll":
         return "Reroll shop"
+    if action == "replace":
+        return offer_name({"action":"sell", "id":offer["sold"]}) + " -> " + offer_name(dict(offer, action="buy", locked=False))
     name = offer["id"].removeprefix("weapon_").removeprefix("item_").removeprefix("upgrade_")
-    return name.replace("_", " ").title().replace("Smg", "SMG")
+    return ("[L] " if offer.get("locked") else "") + name.replace("_", " ").title().replace("Smg", "SMG")
+
+
+def price_label(offer):
+    if offer["action"] == "sell":
+        return f"+{offer['refund']}"
+    if offer["action"] == "replace":
+        return f"{offer['cost']} - {offer['refund']} = {offer['price']}"
+    if offer["action"] in ("lock", "unlock"):
+        return "Free"
+    return str(offer["price"])
 
 
 def weapon_lines(w):
@@ -75,13 +87,17 @@ def details(shop):
     for state in reversed(shop):
         mode = "Exploration" if state["explore"] else "Policy"
         yield f"{mode}   {state['wallet']} -> {state['after']} materials"
+        if state.get("failed"):
+            yield state["failed"]
         for i, offer in enumerate(state["offers"]):
             mark = ">" if i == state["index"] else " "
             score = f"{state['scores'][i]:+.2f}" if offer.get("available", True) else "N/A"
-            yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {offer['price']:3}  {score}"
+            yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {price_label(offer):>4}  {score}"
             if offer.get("forecast"):
                 yield "    " + delta_label(offer["forecast"])
-            if offer.get("weapon"):
+                for key, value in offer["forecast"].get("bonuses", {}).items():
+                    yield f"    Set bonus  {key.removeprefix('stat_').replace('_', ' ').title()} {value:+g}"
+            if offer.get("weapon") and offer["action"] != "replace":
                 yield from weapon_lines(offer["weapon"])
         yield ""
 
@@ -553,19 +569,22 @@ class Dashboard:
         title = {"upgrade": "LEVEL UP", "take": "CRATE", "discard": "CRATE"}.get(pick["action"], "SHOP")
         self.label(x+14, y+19, f"#{i+1}   {title}   /   {mode}", BLUE, 10, True)
         self.label(x+w-14, y+19, f"{state['wallet']}  >  {state['after']} materials", GOLD, 10, True, "e")
-        gap = min(36, (h-68)/len(offers))
-        for j, offer in enumerate(offers):
-            line = y+36+(j+0.5)*gap
+        visible = [j for j, offer in enumerate(offers)
+                   if j == selected or offer["action"] not in ("lock", "unlock", "replace", "sell", "combine")]
+        gap = min(36, (h-68)/len(visible))
+        for pos, j in enumerate(visible):
+            offer = offers[j]
+            line = y+36+(pos+0.5)*gap
             available = offer.get("available", True)
             color = MINT if j == selected else INK if available else MUTED
             if j == selected:
                 c.create_rectangle(x+8, line-gap/2, x+w-8, line+gap/2, fill="#173c39", outline="")
             self.label(x+15, line, offer["action"].upper(), color, 8, j == selected)
             self.label(x+91, line, offer_name(offer)[:max(15,int((w-178)/8))], color, 9, j == selected)
-            self.label(x+w-16, line, str(offer["price"]) if available else f"{offer['price']}  /  N/A",
+            self.label(x+w-16, line, price_label(offer) if available else f"{offer['price']}  /  N/A",
                        color, 9, True, "e")
         hint = delta_label(pick["forecast"]) if pick.get("forecast") else "Selected in green   /   Click for details"
-        self.label(x+14, y+h-16, hint, MUTED, 9)
+        self.label(x+14, y+h-16, state.get("failed", hint), RED if state.get("failed") else MUTED, 9)
 
     def tile(self, i, x, y, w, h):
         c = self.canvas

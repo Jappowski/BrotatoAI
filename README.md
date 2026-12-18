@@ -14,7 +14,13 @@ Run **Visualizer.cmd** with Steam open. The dashboard uses the local training en
 
 ### Waves, upgrades and shopping
 
-**Waves** sets the last wave of each run, from 1 to 5 (default 3). The dashboard starts again from wave 1 on death or completion of the last selected wave. Each wave is a separate PPO episode. Between waves each worker uses native game actions to choose upgrades, take or recycle crate items, buy affordable offers, combine eligible weapons and reroll the shop up to twice per visit. At six slots it can combine a pair to make space. It can also save money and leave. Locking and recycling weapons are not supported. One wave skips all shop decisions. Manual clients and the standalone evaluator keep their first-wave flow.
+**Waves** sets the last wave of each run, from 1 to 5 (default 3). The dashboard starts again from wave 1 on death or completion of the last selected wave. Each wave is a separate PPO episode. Between waves each worker uses native game actions to choose upgrades, take or recycle crate items, buy affordable offers, combine eligible weapons and reroll the shop up to twice per visit. It can also save money, leave or manage the build using the following actions.
+
+- **Sell** recycles an equipped weapon through the game and credits materials. The launcher protects the last weapon and weapons newly acquired during this visit. Selling is disabled when the run locks current weapons or uses special burning rules.
+- **Replace** compares an affordable swap when slots are full or recycling can fund a purchase. It estimates the net price, direct DPS, maximum reach and numeric weapon set bonuses lost or gained. The bot confirms the sale, checks the same shop slot, ID, price and budget again, then buys. These are separate game actions. A sale cannot be undone. If the second step fails, the visit records the incomplete trade and excludes it from learning.
+- **Lock / Unlock** toggles the game's lock on a weapon or item. A locked card is marked [L]. The policy can toggle a given card once per visit to avoid loops. It skips new locks when only the final wave remains. The game manages persistence across rerolls and waves.
+
+Click a shopping arena for a complete list of decisions and alternatives. The compact tile shows purchases and the selected action, including the refund or net price. Recent choices show actual wallet changes. One wave skips all shop decisions. Manual clients and the standalone evaluator keep their first-wave flow.
 
 **Independent shops.** A worker that finishes a wave handles shopping or restarting on its own socket thread. The other arenas continue collecting movement transitions. Shared PPO updates still pause active games briefly. If every worker is shopping, movement collection waits for the first available arena. The dashboard counts actual movement steps across workers, so local counts can differ. Each rollout uses one movement policy version. Advantages are computed per worker with terminal boundaries before minibatch shuffling. There are no synthetic idle actions. The movement deadline stays at 300 ms.
 
@@ -34,7 +40,7 @@ Click an arena to see **Weapons**. Base and current columns include damage, cool
 
 - **Wave DPS** divides the damage credited by the game to each weapon by elapsed simulation time in the wave. It includes idle time. A new weapon has no combat history yet. Attribution can change when weapons are combined.
 - **Direct DPS estimate** assumes each projectile connects once. It includes expected critical hits and averages periodic reloads. Additional hits, burns, summons, misses and enemy defenses can change observed damage.
-- **Last visit** shows the projected change to total direct DPS and longest range for each supported choice. A merge replaces the two matching weapons. Numeric stat changes use current scaling, percent damage, attack speed, critical chance and range. Forecasts are approximations before rounding, caps, new set bonuses and conditional effects. A zero direct change can still have defensive or economic value. The build policy uses these estimates, damage history and weapon features alongside its learned scores.
+- **Last visit** shows the projected change to total direct DPS and longest range for each supported choice. A merge replaces the two matching weapons. Numeric stat changes use current scaling, percent damage, attack speed, critical chance and range. Forecasts are approximations before rounding, caps and conditional effects. A zero direct change can still have defensive or economic value. The build policy uses these estimates, damage history and weapon features alongside its learned scores.
 
 Each dashboard checkpoint has a matching `*.build.json` file with learned weights and running averages. Keep the pair together when moving a checkpoint. An older model without a companion starts with a fresh build policy. Each session records the wave limit in `session.json`, completed wave data in worker logs and decisions with their next-wave results in `choices.jsonl`. Unfinished waves provide no build update. Resume starts a new run with the saved policies.
 
@@ -116,7 +122,7 @@ The default is 2x. Above 2x the mod scales physics ticks and requests more frequ
 
 ### Two local Steam clients with shared PPO
 
-On Windows start Steam with an account that owns Brotato. The worker launcher uses the installed executable and the Steamworks local testing configuration. It requires a filesystem that supports hard links. Leave the normal Steam installation intact. No game files are included in this repository.
+On Windows start Steam with an account that owns Brotato. The worker launcher uses the installed executable and the Steamworks local testing configuration. It requires a filesystem that supports hard links. If Steam replaces the game pack, the launcher creates a version-specific link and leaves existing files intact. Leave the normal Steam installation intact. No game files are included in this repository.
 
 | Window | TCP port | Local user data |
 | --- | --- | --- |

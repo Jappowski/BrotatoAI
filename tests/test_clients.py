@@ -7,6 +7,21 @@ from clients import paths, prepare
 
 
 class IsolatedClientTests(unittest.TestCase):
+    def test_steam_update_preserves_previous_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp).resolve()
+            original = game / "Brotato.pck"
+            original.write_bytes(b"old")
+            (game / "Brotato.exe").touch()
+            previous = prepare(game, 1, True)
+            update = game / "new.pck"
+            update.write_bytes(b"new")
+            update.replace(original)
+            current = prepare(game, 1, True)
+            self.assertTrue(current.samefile(original))
+            self.assertEqual(previous.read_bytes(), b"old")
+            self.assertTrue(prepare(game, 1, True).samefile(current))
+
     def test_isolated_names(self):
         for index in (0, 9):
             with self.assertRaises(ValueError):

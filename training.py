@@ -29,6 +29,17 @@ def reward(before, after):
     return 0.1 * min(elapsed, 1) + 2.5 * trees + 0.25 * gain + 0.1 * kills - hits + bonus
 
 
+def replacement_button(row, choice):
+    """Match the original shop card after recycling. Never substitute a different offer."""
+    for i, item in enumerate(row.get("offers", ())):
+        if (item["action"] == "buy" and item.get("available", True)
+                and item.get("shop_slot") == choice["shop_slot"]
+                and item["id"] == choice["id"] and item["price"] == choice["cost"]
+                and item["price"] <= row["wallet"]):
+            return i
+    return None
+
+
 class Episodes:
     def __init__(self, game, speed=1, job=None):
         self.job = job or {}
@@ -78,17 +89,42 @@ class Episodes:
         deadline = time.monotonic() + 27
         pending = None
         self.job["shop"] = ()
+        toggled = set()
         for row in self.stream:
             if not row.get("training") or time.monotonic() > deadline:
                 raise RuntimeError(row.get("training_error") or "Upgrade or shop transition timed out.")
             if pending and row.get("picked_seq") == pending["seq"]:
+                pick = pending["offers"][pending["index"]]
+                if pick["action"] in ("replace", "sell") and not pending.get("sold"):
+                    expected = list(pending["weapons"])
+                    expected.pop(pick["slot"])
+                    if sorted(row["weapons"]) != sorted(expected):
+                        raise RuntimeError("Weapon sale was not confirmed by the game.")
+                    if pick["action"] == "replace":
+                        if not row.get("offers"):
+                            continue
+                        target = replacement_button(row, pick)
+                        if target is not None:
+                            pending.update(sold=True, seq=row["seq"], ms=row["ms"])
+                            self.game.client.sendall(f"PICK|{row['seq']}|{target}\n".encode("ascii"))
+                            continue
+                        pending["failed"] = "Sold only. Offer changed or no longer affordable."
+                elif pick["action"] == "replace":
+                    expected = list(pending["weapons"])
+                    expected.pop(pick["slot"])
+                    expected.append(pick["id"])
+                    if sorted(row["weapons"]) != sorted(expected):
+                        pending["failed"] = "Sold only. Purchase not confirmed."
+                elif pick["action"] in ("lock", "unlock"):
+                    toggled.add((pick["shop_slot"], pick["id"]))
                 pending["arena"] = old["arena_id"]
                 pending["after"] = row.get("wallet")
                 self.decisions.append(pending)
                 self.job["shop"] = tuple(self.decisions)
-                pick = pending["offers"][pending["index"]]
                 if pick["action"] != "go":
-                    label = f"{pick['action'].title()}  {pick['id']}  ({pick['price']})"
+                    name = f"{pick['sold']} -> {pick['id']}" if "sold" in pick else pick["id"]
+                    balance = pending["after"] - pending["wallet"]
+                    label = pending.get("failed") or f"{pick['action'].title()}  {name}  ({balance:+g})"
                     self.job["recent"] = (*self.job.get("recent", ())[-9:], label)
                 pending = None
             if row["arena_id"] != old["arena_id"] and row["control_ready"]:
@@ -101,8 +137,16 @@ class Episodes:
                 if len(self.decisions) >= 24:
                     raise RuntimeError("Too many choices between waves.")
                 row["remaining"] = self.job["waves"] - old["wave"]
+                if pending and pending.get("sold"):
+                    # An expired purchase command must never trigger a second sale.
+                    pending.update(failed="Sold only. Purchase expired.", after=row["wallet"], arena=old["arena_id"])
+                    self.decisions.append(pending)
+                    self.job["shop"] = tuple(self.decisions)
+                row["toggled"] = toggled
                 pending = self.job["policy"].choose(row)
-                self.game.client.sendall(f"PICK|{row['seq']}|{pending['index']}\n".encode("ascii"))
+                pick = pending["offers"][pending["index"]]
+                button = pick.get("sale_index", pending["index"])
+                self.game.client.sendall(f"PICK|{row['seq']}|{button}\n".encode("ascii"))
         raise ConnectionError("Lost connection between waves.")
 
     def hold(self, enabled, allow_terminal=False):

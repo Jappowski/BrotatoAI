@@ -28,10 +28,13 @@ def prepare(game, index, dashboard=False):
         raise ValueError("Unexpected profile directory redirection.")
     folder.mkdir(parents=True, exist_ok=True)
     pack = folder / "Brotato.pck"
+    # Steam may replace the pack while older hard links still point at its previous file.
+    if pack.exists() and not pack.samefile(original):
+        pack = folder / f"Brotato-{original.stat().st_ino:x}.pck"
     if not pack.exists():
         os.link(original, pack)
     if not pack.samefile(original):
-        raise ValueError("The game pack changed. Remove only the old worker link before retrying.")
+        raise ValueError("The worker link conflicts with another file. Check the isolated client directory.")
     script = folder / "mod_main.gd"
     code = (SOURCE / "mod_main.gd").read_text(encoding="utf-8")
     if code.count("const PORT = 27841") != 1 or code.count("func _ready():") != 1:

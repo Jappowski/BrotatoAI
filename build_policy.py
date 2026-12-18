@@ -4,7 +4,31 @@ import math
 import random
 import threading
 
-from weapon_math import build_inputs, forecast
+from weapon_math import build_inputs, forecast, measured
+
+
+def trade_options(state):
+    """Keep the original button indices, then append affordable two-step trades."""
+    offers = state["offers"]
+    purchases = [o for o in offers if o["action"] == "buy" and o.get("weapon")]
+    trades = []
+    for i, sale in enumerate(offers):
+        if sale["action"] != "sell" or not sale.get("available", True):
+            continue
+        slot = sale["slot"]
+        if len(state["loadout"]) <= 1 or not 0 <= slot < len(state["loadout"]) or state["loadout"][slot]["id"] != sale["id"]:
+            sale["available"] = False
+            continue
+        for buy in purchases:
+            cost = buy["price"] - sale["refund"]
+            if cost > state["wallet"] or buy["id"] == sale["id"]:
+                continue
+            # If we already have both space and money, buying preserves the existing weapon.
+            if buy["price"] <= state["wallet"] and len(state["loadout"]) < 6:
+                continue
+            trades.append(dict(buy, action="replace", available=True, slot=slot, sold=sale["id"],
+                               refund=sale["refund"], cost=buy["price"], price=cost, sale_index=i))
+    return offers + trades
 
 
 def features(state, offer):
@@ -29,6 +53,20 @@ def features(state, offer):
         vector[f"{name}/remaining"] = state.get("remaining", 1) / 5
     if offer["action"] == "reroll":
         vector["reroll/count"] = state.get("rerolls", 0)
+    if offer["action"] in ("replace", "sell"):
+        old = state["loadout"][offer["slot"]]
+        vector[f"{name}/remove/{old['id']}"] = 1.0
+        vector["trade/refund"] = math.tanh(offer["refund"] / 25)
+        vector["trade/lost_dps"] = math.tanh((measured(old) or 0) / 30)
+    if offer["action"] in ("lock", "unlock"):
+        card = next((o for o in state["offers"] if o["action"] == "buy" and o.get("shop_slot") == offer["shop_slot"]), None)
+        if card:
+            for tag in card.get("sets", ()):
+                vector[f"{name}/set/{tag}"] = state.get("sets", {}).get(tag, 0) / 6
+            for key, value in card["effects"].items():
+                vector[f"{name}/effect/{key}"] = math.tanh(value / 5)
+        vector[name + "/shortfall"] = math.tanh((offer["cost"] - state["wallet"]) / 25)
+        vector[name + "/remaining"] = state["remaining"] / 5
     vector["cost"] = offer["price"] / max(1, state["wallet"])
     vector.update(build_inputs(state, offer))
     return vector
@@ -37,6 +75,18 @@ def features(state, offer):
 def prior(state, offer):
     if offer["action"] in ("go", "discard"):
         return 0.0
+    action = offer["action"]
+    if action in ("lock", "unlock"):
+        desired = offer["id"] in state["weapons"] or offer["tier"] > 0
+        if action == "unlock":
+            return -0.15 if desired else 0.02
+        return 0.13 if desired and offer["cost"] > state["wallet"] else -0.12
+    if action in ("replace", "sell"):
+        change = offer["forecast"]
+        score = 0.35 * math.tanh((change["percent"] or 0) / 25)
+        score += 0.04 * sum(change["sets"].values())
+        score += 0.05 * math.tanh(change["reach"] / 200)
+        return score - (0.25 if action == "sell" else 0.05 * offer["price"] / max(1, state["wallet"]))
     if offer["action"] == "combine":
         return 0.22 if len(state["weapons"]) >= 6 else -0.15
     if offer["action"] == "reroll":
@@ -84,14 +134,25 @@ class BuildPolicy:
     def choose(self, row):
         state = {k: row[k] for k in ("ms", "seq", "stats", "wallet", "weapons", "items", "offers")}
         state["loadout"] = row.get("loadout", [])
-        state["offers"] = [dict(o, forecast=forecast(state, o)) for o in row["offers"]]
+        state["bonuses"] = row.get("bonuses", {})
+        state["offers"] = [o.copy() for o in row["offers"]]
+        for o in state["offers"]:
+            if o["action"] in ("lock", "unlock"):
+                if (o["shop_slot"], o["id"]) in row.get("toggled", ()) or (o["action"] == "lock" and row.get("remaining") == 1):
+                    o["available"] = False
+        state["offers"] = [dict(o, forecast=forecast(state, o)) for o in trade_options(state)]
         state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
         with self.lock:
-            scores = [prior(state, o) + self.predict(features(state, o)) for o in state["offers"]]
+            scores = [prior(state, o) + self.predict(features(state, o)) if o.get("available", True) else None
+                      for o in state["offers"]]
             explore = not self.frozen and random.random() < 0.15
             legal = [i for i, o in enumerate(state["offers"]) if o.get("available", True)]
             best = max(scores[i] for i in legal)
             candidates = [i for i in legal if explore or scores[i] == best]
+            if explore:
+                # A full inventory creates many swap pairs. Sample the action family first.
+                family = random.choice(sorted({state["offers"][i]["action"] for i in candidates}))
+                candidates = [i for i in candidates if state["offers"][i]["action"] == family]
             state.update(index=candidates[0] if self.frozen else random.choice(candidates), explore=explore, scores=scores)
         return state
 
@@ -115,7 +176,7 @@ class BuildPolicy:
             if wave == 2 or not previous or previous[0][0] != wave - 1:
                 previous = []
             vectors = [features(s, s["offers"][s["index"]]) for s in decisions
-                       if sum(o.get("available", True) for o in s["offers"]) >= 2]
+                       if not s.get("failed") and sum(o.get("available", True) for o in s["offers"]) >= 2]
             history = [(wave, vectors), *previous[:2]]
             for origin, bucket in history:
                 rate = 0.25 * 0.55 ** (wave - origin)
