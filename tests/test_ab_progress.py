@@ -11,6 +11,23 @@ def wave(n, reward, completed):
 
 
 class ProgressTests(unittest.TestCase):
+    def test_only_complete_runs_count_after_resume(self):
+        from ab_progress import EvaluationProgress
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"eval").mkdir()
+            (root/"eval/waves-1.jsonl").write_text('{"wave": 1}\n')
+            log = root/"eval/runs-1.jsonl"
+            a = json.dumps(dict(arena=1, run=1, arm="A")) + "\n"
+            log.write_text(a + a + json.dumps(dict(arena=1, run=2, arm="B")))
+            progress = EvaluationProgress(root)
+            self.assertEqual(progress.refresh(), dict(A=1, B=0))
+            with log.open("a") as out:
+                out.write("\n")
+            self.assertEqual(progress.refresh(), dict(A=1, B=1))
+            self.assertEqual(progress.finished, [2, 0, 0, 0])
+            self.assertEqual(EvaluationProgress(root).refresh(), progress.counts)
+
     def test_existing_logs_and_incomplete_append(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

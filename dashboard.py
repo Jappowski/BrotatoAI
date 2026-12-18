@@ -41,6 +41,27 @@ def offer_name(offer):
     return ("[L] " if offer.get("locked") else "") + name.replace("_", " ").title().replace("Smg", "SMG")
 
 
+def build_lines(row, width):
+    from collections import Counter
+    weapons = row.get("weapons", [])
+    items = [k for k in row.get("items", []) if not k.startswith("character_")]
+    stats = row.get("stats") or {}
+    parts = []
+    for key, count in Counter(weapons).items():
+        name, _, tier = key.rpartition("_")
+        base = name if tier.isdigit() else key
+        title = offer_name(dict(id=base, action="buy"))
+        parts.append((f"{count}x " if count > 1 else "") + title + (f" T{tier}" if tier.isdigit() else ""))
+    while len(parts) > 1 and len("  /  ".join(parts)) > width-6:
+        parts.pop()
+    more = len(set(weapons))-len(parts)
+    gear = "  /  ".join(parts) or "Waiting for equipment"
+    if more:
+        gear += f"  +{more}"
+    return gear, (f"Weapons {len(weapons)}   Items {len(items)}   Armor {stats.get('stat_armor', '-')}   "
+                  f"Ranged {stats.get('stat_ranged_damage', '-')}")
+
+
 def price_label(offer):
     if offer["action"] == "sell":
         return f"+{offer['refund']}"
@@ -240,6 +261,13 @@ class Dashboard:
             self.model.set(latest[0])
             self.model_changed()
             self.restore_settings(self.recovery)
+        else:
+            preferred = next((name for name in self.choices if name.startswith("B Fresh  /")), None)
+            if preferred:
+                self.model.set(preferred)
+                self.model_changed()
+                self.danger.set("3")
+                self.waves.set("10")
         self.tick()
 
     def button(self, text, action, color, fg):
@@ -440,13 +468,17 @@ class Dashboard:
                     gear = row.get("loadout", ())
                     body.insert("end", f"Direct DPS estimate {sum(dps(w['current']) for w in gear):.1f}    "
                                 f"Wave DPS {sum(measured(w) or 0 for w in gear):.1f}\n")
-                    groups = [("Weapons   /   base and current scaling", (line for w in gear for line in weapon_lines(w))),
+                    groups = [("Current build", (offer_name(dict(action="buy", id=k))
+                                                  for k in row["weapons"] + row["items"]
+                                                  if not k.startswith("character_"))),
                               ("Last visit   /   action, price, score", details(job.get("shop", ()))),
                               ("Recent choices, newest first", reversed(job.get("recent", ()))),
-                              ("Equipment", row["weapons"] + row["items"]),
                               ("Stats and active modifiers", [
                                   f"{k.removeprefix('stat_').replace('_', ' ').title():<36} {v}"
-                                  for k, v in row["stats"].items() if v is not None])]
+                                  for k, v in row["stats"].items() if v is not None]),
+                              ("Weapons   /   base and current scaling", (line for w in gear for line in weapon_lines(w)))]
+                    if not row.get("wave_ended"):
+                        groups.insert(1, groups.pop(3))
                     if row.get("wave_ended") and job.get("shop"):
                         groups[0], groups[1] = groups[1], groups[0]
                     for label, lines in groups:
@@ -571,6 +603,9 @@ class Dashboard:
         pick = offers[selected]
         mode = "Explore" if state["explore"] else "Policy"
         title = {"upgrade": "LEVEL UP", "take": "CRATE", "discard": "CRATE"}.get(pick["action"], "SHOP")
+        if getattr(self, "show_runs", False):
+            job = self.views[i].job
+            mode = f"{job.get('variant') or '-'}  {job.get('run') or '-'}/{self.config['runs']//2}"
         self.label(x+14, y+19, f"#{i+1}   {title}   /   {mode}", BLUE, 10, True)
         self.label(x+w-14, y+19, f"{state['wallet']}  >  {state['after']} materials", GOLD, 10, True, "e")
         visible = [j for j, offer in enumerate(offers)
@@ -599,7 +634,26 @@ class Dashboard:
         if d.get("wave_ended") and shop and shop[-1]["arena"] == d.get("arena_id"):
             self.shop_tile(i, x, y, w, h, shop[-1])
             return
-        self.label(x+14, y+20, f"#{i+1}   Wave {d.get('wave') or '-'}   Trees {d.get('trees_destroyed', 0)}", BLUE, 10, True)
+        evaluating = getattr(self, "show_runs", False)
+        if evaluating:
+            limit = self.config["runs"] // 2
+            completed = self.evaluation.finished[i]
+            wave = d.get("wave") or (p.job.get("wave") if p else None) or "-"
+            current = (p.job.get("run") if p else None) or min(limit, completed+1)
+            title = f"Run {current}/{limit}   Wave {wave}/{self.config['waves']}"
+            if completed >= limit:
+                title = f"{limit}/{limit} runs complete"
+            elif not self.thread:
+                title = f"{completed}/{limit} runs saved"
+        else:
+            title = f"Wave {d.get('wave') or '-'}   Trees {d.get('trees_destroyed', 0)}"
+        self.label(x+14, y+20, f"#{i+1}   {title}", BLUE, 10, True)
+        if d.get("weapons"):
+            gear, stats = build_lines(d, int((w-26)/7.6))
+            c.create_line(x+12,y+h-48,x+w-12,y+h-48,fill=GRID)
+            self.label(x+13,y+h-33,gear,INK,9,True)
+            self.label(x+13,y+h-14,stats,MUTED,9)
+            h -= 46
         status = p.status if p else "Ready"
         self.label(x+w-14, y+20, status, MINT if d.get("training") and self.thread else MUTED, 10, True, "e")
         player = (d.get("players") or [{}])[0]
@@ -657,7 +711,10 @@ class Dashboard:
         left = x+w-180
         c.create_line(left-11,y+39,left-11,y+h-14,fill=GRID)
         rate = p.motion.get("decisions_per_game_second") if p else None
-        metrics = [("Episode",p.episodes+int(bool(self.thread)) if p else "-"),
+        first = ("Waves completed", p.episodes if p else "-")
+        if evaluating:
+            first = ("Runs saved", f"{completed} / {limit}")
+        metrics = [first,
                    ("HP",f"{player.get('hp','-')} / {player.get('max_hp','-')}"),
                    ("Kills / gold",f"{d.get('kills',0)} / {d.get('wallet',d.get('gold',0))}"),
                    ("Reward",f"{p.score:+.2f}" if p else "-"),
@@ -703,7 +760,8 @@ class ExperimentMonitor(Dashboard):
         for i, (name, variable) in enumerate([("Ranges", self.ranges), ("Vectors", self.vectors)]):
             tk.Checkbutton(root, text=name, variable=variable, bg=BG, fg=INK, selectcolor=PANEL,
                            activebackground=BG, activeforeground=INK).place(relx=1, x=-180-90*i, y=20, anchor="ne")
-        from ab_progress import History, PPO_METRICS
+        from ab_progress import EvaluationProgress, History, PPO_METRICS
+        self.evaluation = EvaluationProgress(folder)
         self.history = History(folder, self.config["waves"])
         self.metric = ttk.Combobox(root, values=[*METRICS, *PPO_METRICS], state="readonly")
         self.metric.current(0)
@@ -852,6 +910,18 @@ class ExperimentMonitor(Dashboard):
             area = w - panel - 12
             self.comparison_panel(area-12, 116, panel, h-166)
             groups = []
+            runs = self.config.get("runs", 0)
+            self.show_runs = bool(runs and (phase in ("Evaluating", "Finished") or
+                                  (phase == "Interrupted" and (self.folder/"eval").exists())))
+            if self.show_runs:
+                counts = self.evaluation.refresh()
+                total = sum(counts.values())
+                fraction = total / (2*runs)
+                left, right = 424, w-370
+                self.label(left, 22, f"{total} / {2*runs} runs", INK, 10, True)
+                self.label(right, 22, f"{fraction:.1%}", MINT, 10, True, "e")
+                c.create_rectangle(left,37,right,43,fill=GRID,outline="")
+                c.create_rectangle(left,37,left+(right-left)*fraction,43,fill=MINT,outline="")
             for j, (arm, name) in enumerate([("A", "Continued"), ("B", "Fresh")]):
                 x = 24 + j * (area-36)/2
                 width = (area-60)/2
@@ -863,7 +933,10 @@ class ExperimentMonitor(Dashboard):
                 if v:
                     groups.append((done, v.total))
                 caption = f"{done:,} / {target:,}   {done/target:.1%}"
-                if phase in ("Evaluating", "Finished"):
+                if self.show_runs:
+                    done, target = counts[arm], runs
+                    caption = f"{done} / {target} runs"
+                elif phase == "Finished":
                     done = target
                     caption = f"{self.config['starts'][arm]+target:,} steps"
                 self.label(x, 75, f"{arm}    {name}", BLUE if not j else MINT, 13, True)
@@ -880,14 +953,16 @@ class ExperimentMonitor(Dashboard):
                 v = self.views[i]
                 if v and not self.thread:
                     v.status = phase
-                elif v and v.job.get("variant"):
-                    v.status = "Evaluating " + v.job["variant"]
+                elif v and self.show_runs:
+                    v.status = ("Complete" if self.evaluation.finished[i] >= runs//2 else
+                                "Model " + (v.job.get("variant") or "-"))
                 self.tile(i,*self.tiles[i])
             note = "Averages use up to 10 completed waves. Click an arena for details. Closing this monitor leaves training running."
             if phase == "Interrupted":
-                note = "Interrupted. Resume restores both checkpoints. See error.log in the experiment directory."
+                note = ("Evaluation paused. Resume both continues from saved runs." if self.show_runs else
+                        "Interrupted. Resume restores both checkpoints. See error.log in the experiment directory.")
             elif phase == "Evaluating":
-                note = "Frozen evaluation. A and B alternate on every arena. Check the label on each tile."
+                note = "Frozen models alternate each run. Click an arena for equipment, stats and shop decisions."
             elif phase == "Finished":
                 note = "Both trials are complete. Open A/B results to compare them."
             self.label(24,h-23,note,MUTED,10)

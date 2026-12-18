@@ -33,7 +33,8 @@ def snapshot(view):
                  score=view.score, motion=view.motion, episodes=view.episodes,
                  steps=view.steps, total=getattr(view, "total_steps", 0), offset=view.offset,
                  action=view.action, updates=getattr(job.get("policy"), "updates", 0),
-                 job=dict(variant=job.get("variant"), recent=job.get("recent", ()), shop=job.get("shop", ())[-1:]))
+                 job=dict(variant=job.get("variant"), run=job.get("run"), runs=job.get("runs"),
+                          wave=job.get("wave"), recent=job.get("recent", ()), shop=job.get("shop", ())[-1:]))
     return json.dumps(state, separators=(",", ":")).encode()
 
 

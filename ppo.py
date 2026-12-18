@@ -131,6 +131,9 @@ class LiveEnv(BrotatoEnv):
         obs, info = super().reset(**kwargs)
         p = self.progress
         self.motion = Motion(info["frame"])
+        if getattr(self, "job", {}).get("variant"):
+            from diagnostics import WaveTrace
+            self.trace = WaveTrace(info["frame"], self.session.decisions)
         p.motion = {}
         p.score = 0
         p.action = (0, 0)
@@ -142,6 +145,8 @@ class LiveEnv(BrotatoEnv):
         p = self.progress
         p.action = tuple(map(float, action))
         obs, score, ended, truncated, info = super().step(action)
+        if hasattr(self, "trace"):
+            self.trace.observe(self.motion.previous, info["frame"])
         self.motion.update(info["frame"], p.action)
         p.motion = self.motion.summary()
         p.steps += 1
@@ -155,6 +160,9 @@ class LiveEnv(BrotatoEnv):
         p.episodes += 1
         p.history = (*p.history[-49:], p.score)
         record = {k: info["frame"].get(k) for k in (*SETUP, "wave", "trees_destroyed", "gold", "damage_taken", "kills", "deaths")}
+        if hasattr(self, "trace"):
+            record.update(arm=self.job["variant"], run=self.job["run"], worker=self.job["index"],
+                          build=self.trace.build, hits=self.trace.hits)
         if self.session.decisions:
             self.job["policy"].learn(self.job["index"], self.session.decisions, record, info["outcome"])
             self.session.decisions.clear()
@@ -164,7 +172,11 @@ class LiveEnv(BrotatoEnv):
         record["completed"] = time.time_ns()
         p.last_result = record
         print(json.dumps(record), file=self.log, flush=True)
-        print(f"Episode {p.episodes} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
+        label = f"Episode {p.episodes}"
+        if hasattr(self, "trace"):
+            label = (f"Arena {self.job['index']} | {self.job['variant']} | "
+                     f"Run {self.job['run']}/{self.job['runs']} | Wave {record['wave']}/{self.job['waves']}")
+        print(f"{label} | {info['outcome']} | reward {p.score:.2f} | step {p.steps}")
 
 
 def save(model, folder, name):

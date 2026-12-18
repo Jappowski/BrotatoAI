@@ -82,6 +82,26 @@ def summarize(rows, updates, metric, wave, limit):
                 highest=max((r.get("wave") or 0 for r in rows), default=0), updates=len(updates))
 
 
+class EvaluationProgress:
+    """Count only committed attempts. Wave logs can include abandoned attempts."""
+    def __init__(self, folder):
+        self.logs = [Log(folder/"eval"/f"runs-{i}.jsonl") for i in range(1, 5)]
+        self.counts = dict(A=0, B=0)
+        self.finished = [0] * 4
+
+    def refresh(self):
+        counts = dict(A=0, B=0)
+        for i, log in enumerate(self.logs):
+            log.refresh()
+            runs = {r["run"]: r["arm"] for r in log.rows
+                    if r.get("arm") in counts and r.get("arena") == i+1 and r.get("run")}
+            self.finished[i] = len(runs)
+            for arm in runs.values():
+                counts[arm] += 1
+        self.counts = counts
+        return counts
+
+
 class History:
     def __init__(self, folder, limit):
         self.limit = limit

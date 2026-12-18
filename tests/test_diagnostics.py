@@ -12,6 +12,20 @@ def scene():
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_wave_trace_uses_previous_frame_and_selected_offer_only(self):
+        from diagnostics import WaveTrace
+        before = dict(scene(), damage_taken=1, wallet=30)
+        choices = [dict(index=1, wallet=50, after=30, offers=[dict(action="go"),
+                   dict(action="buy", id="item_lens")])]
+        trace = WaveTrace(before, choices)
+        trace.observe(before, before)
+        trace.observe(before, dict(before, damage_taken=5, players=[], enemies=[]))
+        self.assertEqual(trace.build["choices"][0]["id"], "item_lens")
+        self.assertEqual(len(trace.hits), 1)
+        self.assertEqual(trace.hits[0]["nearest"], "chaser")
+        self.assertEqual(trace.hits[0]["damage"], 4)
+        self.assertEqual(trace.hits[0]["enemies_150"], 1)
+
     def test_motion(self):
         item = scene()
         metrics = Motion(item)

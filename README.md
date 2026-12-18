@@ -74,6 +74,14 @@ Dashboard training and A/B evaluation discard expired movement commands. A worke
 
 After both targets are reached, the trainer starts 20 evaluation attempts per variant by default. Each arena alternates between variants with its corresponding shop model. Both movement and shop decisions are frozen and deterministic during evaluation. A win requires ten clears. The trainer records each attempt in the experiment's eval folder and writes summary.json at the end. Use **A/B results** for the comparison. The game's random spawns and offers differ between runs.
 
+### Reading the evaluation dashboard
+
+The top bar counts saved attempts across all arenas. The two smaller bars show saved attempts per model. Each arena displays the active model, its local run number and wave number. For 20 attempts per model, each of four arenas plays ten runs, alternating models. The counter advances on death or the last clear. Resuming preserves completed runs and repeats any unfinished run.
+
+Each combat tile summarizes weapon tiers, duplicate counts, item count, armor and ranged damage. Click the arena for the full build, stats and shop decisions. When no interrupted parallel session takes priority, the setup screen preselects the most recent **B Fresh** transfer checkpoint with Danger 3 and ten waves. Verify the step budget before continuing.
+
+New frozen evaluations record the starting build, selected shop actions and damage events in `eval/waves-<arena>.jsonl`. Each event describes the preceding observation, including nearby enemies and projectiles within 150 game units. These are proximity measurements. The game does not report the attacker here. Use `runs-<arena>.jsonl` for official attempt counts because interrupted runs can leave partial wave logs.
+
 ## PPO A/B experiment
 
 Close the other isolated arenas and keep Steam running. Both commands use four game windows. Run from the repository directory. Choose a trusted 511-input checkpoint with its matching build policy. Substitute your own paths for the placeholders.

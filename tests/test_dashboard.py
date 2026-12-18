@@ -8,6 +8,15 @@ from dashboard import cells, LOADOUTS, SPEEDS, loadout
 
 
 class DashboardTests(unittest.TestCase):
+    def test_build_summary(self):
+        from dashboard import build_lines
+        frame = dict(weapons=["weapon_smg_2"] * 3 + ["weapon_revolver_1"],
+                     items=["character_well_rounded", "item_lens"], stats=dict(stat_armor=3))
+        names, stats = build_lines(frame, 50)
+        self.assertEqual(names, "3x SMG T2  /  Revolver T1")
+        self.assertIn("Weapons 4   Items 1   Armor 3", stats)
+        self.assertIn("+1", build_lines(frame, 15)[0])
+
     def test_grid(self):
         for count in range(1, 5):
             tiles = list(cells(count, 1000, 500))

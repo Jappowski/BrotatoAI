@@ -46,10 +46,11 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
                 arm = assignment(index, n)
                 model = models[arm]
                 progress.job["policy"] = shops[arm]
-                progress.job["variant"] = arm
+                progress.job.update(variant=arm, run=n+1, runs=count, recent=(), shop=())
                 progress.checkpoint = model.num_timesteps
                 trial = dict(arm=arm, arena=index, run=n+1, waves=0, damage=0, earned=0, trees=0)
                 for wave in range(1, waves+1):
+                    progress.job["wave"] = wave
                     obs, info = env.reset()
                     if env.session.setup != SETUP or info["frame"]["wave"] != wave:
                         raise RuntimeError(f"Arena {index}: wrong wave or setup.")

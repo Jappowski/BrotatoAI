@@ -53,6 +53,9 @@ class ComparisonTests(unittest.TestCase):
         seen = []
         def predict(obs, deterministic):
             self.assertTrue(deterministic)
+            self.assertEqual(env.job["run"], len(seen)//10 + 1)
+            self.assertEqual(env.job["wave"], len(seen)%10 + 1)
+            self.assertEqual(env.job["runs"], 2)
             seen.append(env.job["policy"])
             return [0, 0], None
         for model in models.values():
