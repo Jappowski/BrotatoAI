@@ -70,6 +70,8 @@ Open **Visualizer.cmd** during the experiment to see the four arenas. Closing th
 .\.venv\Scripts\python.exe -B ab_train.py --resume runs/ab/<experiment>
 ```
 
+Dashboard training and A/B evaluation discard expired movement commands. A worker can request up to three consecutive new decisions from fresh observations. PPO excludes rejected actions from the step budget and cuts the advantage calculation at the gap. A brief loss of control allows time for a death or wave result to arrive. Persistent pauses, emergency stops and invalid sessions still stop the run. Check `movement-<worker>.jsonl` in the training or evaluation folder for the observed delay, control mode and retry decision.
+
 After both targets are reached, the trainer starts 20 evaluation attempts per variant by default. Each arena alternates between variants with its corresponding shop model. Both movement and shop decisions are frozen and deterministic during evaluation. A win requires ten clears. The trainer records each attempt in the experiment's eval folder and writes summary.json at the end. Use **A/B results** for the comparison. The game's random spawns and offers differ between runs.
 
 ## PPO A/B experiment

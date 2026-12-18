@@ -64,9 +64,19 @@ class ArenaRolloutTests(unittest.TestCase):
                 self.assertFalse(env.pending[0].done())
                 self.assertEqual(model.num_timesteps, 8)
                 self.assertEqual(buffer.rewards.sum(), 17)
+                from training import RefreshMovement
                 model._total_timesteps = 11
+                valid = fighting.step.return_value
+                fighting.step.side_effect = [valid, RefreshMovement(), valid, valid]
+                fighting.session.frame = {}
+                fighting.encode.return_value = np.ones(2, dtype=np.float32)
                 self.assertTrue(ArenaPPO.collect_rollouts(model, env, Mock(), buffer, 4))
                 self.assertEqual(model.num_timesteps, 11)
                 self.assertEqual(buffer.rewards.size, 3)
+                self.assertEqual(fighting.step.call_count, 11)
+                self.assertEqual(env.samples, 11)
+                self.assertEqual(buffer.returns[0, 0], 1)
+                self.assertEqual(buffer.observations[1, 0, 0], 1)
+                self.assertTrue(buffer.episode_starts[1, 0])
             finally:
                 leave_shop.set()

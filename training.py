@@ -40,10 +40,15 @@ def replacement_button(row, choice):
     return None
 
 
+class RefreshMovement(RuntimeError):
+    """The dashboard must infer a new action from the refreshed frame."""
+
+
 class Episodes:
     def __init__(self, game, speed=1, job=None):
         self.job = job or {}
         self.decisions = []
+        self.refreshes = 0
         if not 1 <= speed <= 10:
             raise ValueError("Speed must be between 1 and 10.")
         self.game = game
@@ -179,12 +184,37 @@ class Episodes:
         for row in self.stream:
             if not row.get("training") or row["arena_id"] != prior["arena_id"]:
                 raise RuntimeError(row.get("training_error") or "Training interrupted.")
-            if outcome(row) or row.get("last_action_seq") == prior["seq"]:
+            if row.get("training_error") or row.get("control_locked") or row.get("ppo_hold"):
+                raise RuntimeError(row.get("training_error") or "Movement locked or held.")
+            if outcome(row):
                 break
-            if row["ms"] - prior["ms"] >= 300 or row["paused"]:
-                raise RuntimeError("Movement expired or the game paused. Training stopped.")
-        if not outcome(row) and (not row["control_ready"] or row["mode"] != "AI"):
-            raise RuntimeError("Game paused, player unavailable or movement unconfirmed.")
+            age = row["ms"] - prior["ms"]
+            ready = row["control_ready"] and not row["paused"]
+            confirmed = row.get("last_action_seq") == prior["seq"]
+            if confirmed and ready and row["mode"] == "AI":
+                break
+            if not confirmed and age < 300 and not row["paused"]:
+                continue
+            # A death or wave transition may reach telemetry after control disappears.
+            # Never unpause a game or reuse the rejected command.
+            if self.job.get("movement_log") and not ready and age < 900:
+                continue
+            detail = dict(time=time.time(), worker=self.job.get("index"), sent=prior["seq"],
+                          age_ms=age, **{k: row.get(k) for k in (
+                              "arena_id", "wave", "seq", "last_action_seq", "mode", "paused", "control_ready")})
+            retry = (ready and row["mode"] in ("AI", "MANUAL") and self.refreshes < 3
+                     and self.job.get("movement_log") is not None)
+            if self.job.get("movement_log"):
+                with self.job["movement_log"].open("a", encoding="utf-8") as log:
+                    print(json.dumps(dict(detail, retry=retry)), file=log)
+            if not retry:
+                raise RuntimeError(f"Movement expired or unavailable: {detail}")
+            self.refreshes += 1
+            self.frame = row
+            raise RefreshMovement(f"Movement expired: {detail}")
+        else:
+            raise ConnectionError("Lost connection during movement.")
+        self.refreshes = 0
         self.frame = row
         return row, reward(prior, row), outcome(row)
 

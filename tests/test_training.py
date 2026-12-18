@@ -2,7 +2,7 @@ import importlib.util
 import unittest
 from unittest.mock import Mock, patch
 
-from training import Episodes, outcome, reward
+from training import Episodes, RefreshMovement, outcome, reward
 
 
 def sample(**changes):
@@ -55,6 +55,46 @@ class EpisodeTests(unittest.TestCase):
         game.states.return_value = iter([sample(), sample(arena_id=2, weapon="changed")])
         with self.assertRaisesRegex(RuntimeError, "Loadout"):
             Episodes(game).reset()
+
+    def dashboard(self, *rows):
+        game = Mock()
+        game.states.return_value = iter(rows)
+        log = Mock()
+        log.open.return_value = unittest.mock.MagicMock()
+        session = Episodes(game, job=dict(index=3, movement_log=log))
+        session.frame = sample()
+        return session
+
+    def test_refresh_after_expiry_and_loss_of_control(self):
+        for ack in (None, 1):
+            fresh = sample(seq=9, ms=370, mode="MANUAL", last_action_seq=ack)
+            session = self.dashboard(fresh, sample(seq=10, ms=420, last_action_seq=9))
+            with self.assertRaises(RefreshMovement):
+                session.step((1, 0))
+            self.assertIs(session.frame, fresh)
+            self.assertIsNone(session.step((0, 1))[2])
+            self.assertEqual(session.refreshes, 0)
+            session.game.client.sendall.assert_called_with(b"9|AI|0.0000000|1.0000000|1.000\n")
+
+    def test_late_death_and_persistent_pause(self):
+        pause = sample(seq=2, ms=100, paused=True, control_ready=False, last_action_seq=1)
+        session = self.dashboard(pause, dict(pause, deaths=1))
+        self.assertEqual(session.step((0, 0))[2], "death")
+        for bad in (dict(pause, ms=980), dict(pause, control_locked=True),
+                    dict(pause, training=False), dict(pause, arena_id=2)):
+            session = self.dashboard(pause, bad)
+            with self.assertRaises(RuntimeError) as error:
+                session.step((0, 0))
+            self.assertNotIsInstance(error.exception, RefreshMovement)
+            session.game.client.sendall.assert_called_once()
+
+    def test_refresh_limit(self):
+        session = self.dashboard(*(sample(seq=i+1, ms=i*400) for i in range(1, 5)))
+        for _ in range(3):
+            with self.assertRaises(RefreshMovement):
+                session.step((0, 0))
+        with self.assertRaisesRegex(RuntimeError, "unavailable"):
+            session.step((0, 0))
 
     def test_stale_action(self):
         game = Mock()

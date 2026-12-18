@@ -5,7 +5,7 @@ import numpy as np
 import torch
 from stable_baselines3 import PPO
 
-from training import outcome, reward
+from training import RefreshMovement, outcome, reward
 
 
 def pack(buffer, paths, bootstrap):
@@ -71,10 +71,11 @@ class ArenaPPO(PPO):
             def run():
                 try:
                     return fn(env.envs[i], *args)
-                except InterruptedError:
+                except (InterruptedError, RefreshMovement):
                     raise
                 except Exception as exc:
-                    raise RuntimeError(f"Arena {i+1}: {exc}") from exc
+                    index = getattr(env.envs[i], "job", {}).get("index", i + 1)
+                    raise RuntimeError(f"Arena {index}: {exc}") from exc
             return env.threads[i].submit(run)
 
         def finish(i):
@@ -102,7 +103,18 @@ class ArenaPPO(PPO):
             jobs = {i: submit(i, lambda e, a: e.step(a), a) for i, a in zip(active, commands)}
             dones = np.zeros(env.num_envs, dtype=bool)
             for j, (i, future) in enumerate(jobs.items()):
-                obs, score, done, truncated, info = future.result()
+                try:
+                    obs, score, done, truncated, info = future.result()
+                except RefreshMovement:
+                    # Bootstrap the last valid transition before the telemetry gap.
+                    # Never train on an unconfirmed action or connect GAE across the gap.
+                    if paths[i] and not paths[i][-1][4]:
+                        paths[i][-1][2] += rollout_buffer.gamma * values[j].item()
+                        paths[i][-1][4] = True
+                    worker = env.envs[i]
+                    self._last_obs[i] = worker.encode(worker.session.frame)
+                    self._last_episode_starts[i] = True
+                    continue
                 if truncated:
                     raise RuntimeError("Unexpected time limit in a live arena.")
                 paths[i].append([batch[j], raw[j], score, self._last_episode_starts[i],
@@ -111,9 +123,9 @@ class ArenaPPO(PPO):
                 self._last_episode_starts[i] = dones[i] = done
                 if done:
                     finish(i)
-            remaining -= len(active)
-            self.num_timesteps += len(active)
-            env.samples += len(active)
+                remaining -= 1
+                self.num_timesteps += 1
+                env.samples += 1
             for view in env.views:
                 view.total_steps = env.samples
             if not remaining:
@@ -122,8 +134,9 @@ class ArenaPPO(PPO):
                     obs, extra, done = future.result()
                     self._last_obs[i] = obs
                     if done:
-                        paths[i][-1][2] += extra
-                        paths[i][-1][4] = True
+                        if paths[i] and not paths[i][-1][4]:
+                            paths[i][-1][2] += extra
+                            paths[i][-1][4] = True
                         self._last_episode_starts[i] = dones[i] = True
                         finish(i)
                 env.held = True

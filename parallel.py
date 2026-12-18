@@ -300,6 +300,7 @@ def train(args, views, folder):
             group.policy = BuildPolicy(folder, args.resume, frozen=bool(experiment) and not getattr(args, "learn_shop", False))
             for view in views:
                 view.job["policy"] = group.policy
+                view.job["movement_log"] = folder / f"movement-{view.job['index']}.jsonl"
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open(mode, encoding="utf-8"))
         if model is not None and size == source_size:
             if experiment:

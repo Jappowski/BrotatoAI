@@ -23,11 +23,13 @@ def records(path):
 
 def evaluate(index, folder, count, speed, models, shops, stop, waves):
     from ppo import LiveEnv, Progress
+    from training import RefreshMovement
     from weapon_math import ARMED
     progress = Progress(argparse.Namespace(watch=True, episodes=count, speed=speed))
     progress.features = ARMED
     progress.stop = stop
     progress.job = job(index, speed, waves=waves)
+    progress.job["movement_log"] = folder / f"movement-{index}.jsonl"
     path = folder / f"runs-{index}.jsonl"
     completed = records(path)
     if len(completed) > count:
@@ -54,7 +56,11 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
                     start = info["frame"]["gold"]
                     while True:
                         action, _ = model.predict(obs, deterministic=True)
-                        obs, _, ended, truncated, info = env.step(action)
+                        try:
+                            obs, _, ended, truncated, info = env.step(action)
+                        except RefreshMovement:
+                            obs = env.encode(env.session.frame)
+                            continue
                         if truncated:
                             raise RuntimeError("Truncated evaluation.")
                         if ended:
