@@ -46,19 +46,20 @@ class WeaponTests(unittest.TestCase):
         from parallel import ArenaPPO, migrate
         from brotato_env import BrotatoEnv
         torch.set_num_threads(1)
-        for width in (167, 391):
+        from threats import AWARE
+        for width in (167, 391, ARMED):
             def model(size):
                 return ArenaPPO("MlpPolicy", BrotatoEnv(size=size), device="cpu", n_steps=4, batch_size=4)
             old = model(width)
             old.num_timesteps = 205000
-            obs = torch.rand(12, ARMED)
+            obs = torch.rand(12, AWARE)
             def update(m, x):
                 m.policy.optimizer.zero_grad()
                 a, v, _ = m.policy(x, deterministic=True)
                 (a.sum()+v.sum()).backward()
                 m.policy.optimizer.step()
             update(old, obs[:, :width])
-            new = migrate(old, model(ARMED))
+            new = migrate(old, model(AWARE))
             self.assertEqual(new.num_timesteps, 205000)
             for x, y in zip(old.policy(obs[:, :width], deterministic=True), new.policy(obs, deterministic=True)):
                 torch.testing.assert_close(x, y, atol=1e-5, rtol=1e-5)

@@ -63,6 +63,8 @@ def prepare(game, index, dashboard=False):
         code = code.replace('    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:',
                             '    watch_trees(spawner)\n    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:')
         code = code.replace("hold_until = now + 10000", "hold_until = now + 35000")
+        code = code.replace("    progress.reset_and_save_new_run_state()",
+                            "    if not apply_starter():\n        return\n    progress.reset_and_save_new_run_state()")
         code += "\n" + Path(__file__).with_name("dashboard_worker.gd").read_text(encoding="utf-8")
     config = (f'[application]\nconfig/use_custom_user_dir=true\n'
               f'config/custom_user_dir_name="BrotatoAI/{folder.name}"\n'
@@ -173,7 +175,8 @@ def launch_dashboard(index, job, game=DEFAULT):
         pack = prepare(game, index, True)
         character, weapon, danger = job["setup"]
         env = dict(os.environ, BROTATOAI_KEY=job["key"], BROTATOAI_CHARACTER=character,
-                   BROTATOAI_WEAPON=weapon, BROTATOAI_DANGER=str(danger))
+                   BROTATOAI_WEAPON=weapon, BROTATOAI_DANGER=str(danger),
+                   BROTATOAI_STARTERS="1" if job.get("starter_mode") else "0")
         process = subprocess.Popen([str(game / "Brotato.exe"), "--main-pack", str(pack),
                                     "--windowed", "--resolution", "800x450"], cwd=folder, env=env)
         (folder / "client.pid").write_text(str(process.pid))

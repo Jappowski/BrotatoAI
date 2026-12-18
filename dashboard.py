@@ -14,7 +14,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from clients import launch_dashboard
-from weapon_math import ARMED, dps, measured
+from weapon_math import dps, measured
+from threats import AWARE, DIRECTIONS, predict
 from progress_chart import models, recent_records, series, METRICS, moving_average, FRESH
 from visualizer import BG, PANEL, GRID, INK, MUTED, MINT, BLUE, RED, GOLD, LAYERS, projection, Monitor
 
@@ -26,6 +27,7 @@ LOADOUTS = {
     "Mage": ("Wand", "Torch", "Taser", "Lightning Shiv", "Icicle", "SMG", "Double Barrel Shotgun", "Plank"),
     "Crazy": ("Knife", "Lightning Shiv", "Scissors", "Dagger", "Shuriken", "Sharp Tooth", "Icicle"),
 }
+STARTERS = ("AI", "Random")
 SPEEDS = (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)
 
 
@@ -104,6 +106,17 @@ def delta_label(change):
     return f"Est. DPS {change['dps']:+.1f}{relative}   Range {change['reach']:+g}"
 
 
+def risk_lines(row):
+    risk, shots = predict(row)
+    for indices in ((6, 7, 8), (5, 0, 1), (4, 3, 2)):
+        names = ("Stay", "E", "SE", "S", "SW", "W", "NW", "N", "NE")
+        yield "    ".join(f"{names[i]:>4} {risk[i]:.2f}" for i in indices)
+    yield "Projectile    Impact (s)    Closest (s)    Gap"
+    for i, (hit, gap, t, _) in enumerate(shots[:6], 1):
+        impact = f"{hit:.2f}" if hit <= 1 else "-"
+        yield f"{i:>7}       {impact:>7}        {t:>6.2f}     {gap:>5.0f}"
+
+
 def details(shop):
     for state in reversed(shop):
         mode = "Exploration" if state["explore"] else "Policy"
@@ -114,6 +127,12 @@ def details(shop):
             mark = ">" if i == state["index"] else " "
             score = f"{state['scores'][i]:+.2f}" if offer.get("available", True) else "N/A"
             yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {price_label(offer):>4}  {score}"
+            if "gain" in offer:
+                yield f"    Utility {offer['gain']:+.2f}   Defense {offer['defense']:+.2f}   Value {offer['value']:+.2f}"
+                if offer.get("bundle"):
+                    yield "    Plan   " + " + ".join(offer["bundle"])
+                if offer.get("next_price") is not None:
+                    yield f"    Estimated next reroll {offer['next_price']}"
             if offer.get("forecast"):
                 yield "    " + delta_label(offer["forecast"])
                 for key, value in offer["forecast"].get("bonuses", {}).items():
@@ -158,7 +177,8 @@ def unfinished(path):
         if speed not in SPEEDS:
             return None
         return argparse.Namespace(setup=setup, workers=workers, waves=waves, speed=speed,
-                                  saved=saved, target=config["goal"], character=character, weapon=weapon)
+                                  saved=saved, target=config["goal"], character=character,
+                                  weapon=config.get("starter") if config.get("starter") in STARTERS else weapon)
     except (OSError, KeyError, ValueError, TypeError, IndexError, StopIteration, zipfile.BadZipFile):
         return None
 
@@ -220,7 +240,7 @@ class Dashboard:
             btn.place(x=24+(n-1)*38, y=105, width=34, height=34)
             self.buttons.append(btn)
         self.character = self.combo(196, 158, list(LOADOUTS))
-        self.weapon = self.combo(370, 196, LOADOUTS["Well-Rounded"])
+        self.weapon = self.combo(370, 196, (*LOADOUTS["Well-Rounded"], *STARTERS))
         self.character.bind("<<ComboboxSelected>>", self.on_character)
         self.danger = self.combo(582, 93, [str(i) for i in range(6)])
         self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000"])
@@ -244,6 +264,10 @@ class Dashboard:
         tk.Checkbutton(root, variable=self.ranges, bg=BG, fg=INK, selectcolor=PANEL,
                        activebackground=BG, activeforeground=INK, text="Ranges",
                        font=("Segoe UI", 10)).place(x=589, y=155)
+        self.threats = tk.BooleanVar(value=True)
+        tk.Checkbutton(root, variable=self.threats, bg=BG, fg=INK, selectcolor=PANEL,
+                       activebackground=BG, activeforeground=INK, text="Risk",
+                       font=("Segoe UI", 10)).place(x=661, y=155)
         self.choices = models()
         self.preview = recent_records()
         self.metric = ttk.Combobox(root, values=list(METRICS), state="readonly")
@@ -262,10 +286,11 @@ class Dashboard:
             self.model_changed()
             self.restore_settings(self.recovery)
         else:
-            preferred = next((name for name in self.choices if name.startswith("B Fresh  /")), None)
+            preferred = next((name for name in self.choices if name.startswith(("B Adaptive  /", "B Fresh  /"))), None)
             if preferred:
                 self.model.set(preferred)
                 self.model_changed()
+                self.weapon.set("AI")
                 self.danger.set("3")
                 self.waves.set("10")
         self.tick()
@@ -303,8 +328,8 @@ class Dashboard:
             self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
             self.note.set(f"Incomplete session  /  {r.saved:,} of {r.target:,} saved. Resume restores settings and runs {r.target-r.saved:,} remaining steps.")
             return
-        if "167 inputs" in self.model.get() or "391 inputs" in self.model.get():
-            self.note.set(f"Continue with {ARMED} inputs. New connections start at zero. The source checkpoint stays intact.")
+        if path and str(AWARE)+" inputs" not in self.model.get() and not self.model.get().startswith("B Adaptive"):
+            self.note.set(f"Continue with {AWARE} inputs. New connections start at zero. The source checkpoint stays intact.")
         else:
             self.note.set("New policy, random weights." if self.model.get() == FRESH else "Continue with saved weights and optimizer.")
 
@@ -327,9 +352,12 @@ class Dashboard:
         label(24, 30, "Frozen evaluation", INK, 16)
         limit = config["waves"]
         transfer = config.get("transfer", False)
-        label(610, 30, f"+{config['steps']:,} steps per variant", MUTED, 10, "e")
+        adaptive = config.get("adaptive")
+        suffix = "for candidate" if adaptive else "per variant"
+        label(610, 30, f"+{config['steps']:,} steps {suffix}", MUTED, 10, "e")
         shop = "Separate shops" if transfer else "Fixed shop"
-        label(24, 65, f"Well-Rounded   /   SMG   /   Danger 3   /   {limit} waves   /   {shop}", MUTED, 10)
+        starter = "SMG vs AI" if adaptive else "SMG"
+        label(24, 65, f"Well-Rounded   /   {starter}   /   Danger 3   /   {limit} waves   /   {shop}", MUTED, 10)
         label(24, 107, "All attempts", MUTED)
         rows = [("Full clears", "wins"), ("Mean waves cleared", "waves"), ("Damage per run", "damage"),
                 ("Materials earned per run", "earned"), ("Trees per run", "trees"),
@@ -340,9 +368,11 @@ class Dashboard:
         for arm, x in [("A", 432), ("B", 610)]:
             data = results[arm]
             names = ("A   Continued", "B   Fresh") if transfer else ("A   Original", "B   Lower rate")
+            if adaptive:
+                names = ("A   Reference", "B   Adaptive")
             label(x, 107, names[arm == "B"], colors[arm], anchor="e")
             for j, (_, key) in enumerate(rows):
-                value = f"{data[key]:.3f}" if j >= 5 else f"{data[key]:.2f}"
+                value = "-" if data[key] is None else format(data[key], ".3f" if j >= 5 else ".2f")
                 if key == "wins":
                     value = f"{data[key]} / {data['runs']}"
                 label(x, 142+29*j, value, colors[arm], anchor="e")
@@ -356,7 +386,46 @@ class Dashboard:
             for j, waves in enumerate(points):
                 x = 24 + width * (j + (0.5 if arm == "B" else 0))
                 canvas.create_rectangle(x, 467-80*waves/limit, x+width*0.42, 468, fill=colors[arm], outline="")
-        label(24, 495, "Independent games. The game random seed is not controlled.", MUTED, 10)
+        label(24, 495, "Independent games with uncontrolled spawn and shop randomness.", MUTED, 9)
+        from diagnostics import completed_waves
+        waves = list(completed_waves(latest.parent/"eval", trials))
+        if waves:
+            tk.Button(window, text="Wave details", command=lambda: self.wave_details(window, waves, limit),
+                      bg=GRID, fg=INK, relief="flat").place(x=506, y=480, width=104, height=29)
+
+    def wave_details(self, parent, rows, limit):
+        from diagnostics import wave_metrics
+        window = tk.Toplevel(parent)
+        window.title("BrotatoAI  /  Shop and survival")
+        canvas = tk.Canvas(window, width=535, height=430, bg=BG, highlightthickness=0)
+        canvas.pack()
+        selector = ttk.Combobox(window, values=list(range(1, limit+1)), state="readonly")
+        selector.current(min(6, limit)-1)
+        selector.place(x=398, y=20, width=100, height=28)
+        def draw(event=None):
+            canvas.delete("all")
+            def text(x, y, value, color=INK, anchor="w"):
+                canvas.create_text(x, y, text=value, anchor=anchor, fill=color, font=("Segoe UI", 11))
+            wave = int(selector.get())
+            text(24, 34, "Shop and survival")
+            text(340, 34, "Wave", MUTED)
+            fields = [("Runs reaching wave", "entered"), ("Clears", "cleared"),
+                      ("Materials at start", "wallet"), ("Weapons equipped", "weapons"),
+                      ("Buys including replacements", "buys"), ("Rerolls", "rerolls"),
+                      ("Damage taken per game second", "damage"), ("Kills per game second", "kills")]
+            for index, (name, _) in enumerate(fields):
+                text(24, 105+34*index, name, MUTED)
+            for x, arm, color in [(375, "A", BLUE), (495, "B", MINT)]:
+                text(x, 71, arm, color, "e")
+                data = wave_metrics(rows, arm, wave)
+                for index, (_, key) in enumerate(fields):
+                    value = data.get(key)
+                    label = "-" if value is None else str(value) if index < 2 else f"{value:.2f}"
+                    text(x, 105+34*index, label, color, "e")
+            text(24, 385, "Shop averages include only runs that reached this wave.", MUTED)
+            text(24, 409, "Rates use total active game time across those runs.", MUTED)
+        selector.bind("<<ComboboxSelected>>", draw)
+        draw()
 
     def manual(self):
         subprocess.Popen([sys.executable, "-B", "visualizer.py"], cwd=Path(__file__).parent)
@@ -372,7 +441,7 @@ class Dashboard:
             button.configure(bg=MINT if n == i else GRID, fg=BG if n == i else INK)
 
     def on_character(self, _event):
-        weapons = LOADOUTS[self.character.get()]
+        weapons = (*LOADOUTS[self.character.get()], *STARTERS)
         self.weapon.configure(values=weapons)
         if self.weapon.get() not in weapons:
             self.weapon.current(0)
@@ -390,17 +459,20 @@ class Dashboard:
         self.start_btn.configure(text="Loading...", state="disabled")
         self.root.update_idletasks()
         from parallel import make_views
-        setup = loadout(self.character.get(), self.weapon.get(), int(self.danger.get()))
+        starter = self.weapon.get() if self.weapon.get() in STARTERS else "Fixed"
+        weapon = LOADOUTS[self.character.get()][0] if starter != "Fixed" else self.weapon.get()
+        setup = loadout(self.character.get(), weapon, int(self.danger.get()))
         steps = int(self.steps.get().replace(",", ""))
         if checkpoint:
             config = self.recovery
             self.restore_settings(config)
+            starter = config.weapon if config.weapon in STARTERS else "Fixed"
             steps = config.target - config.saved
             setup = config.setup
         else:
             checkpoint = self.choices[self.model.get()]
         self.args = argparse.Namespace(workers=self.count.get(), setup=setup, resume=checkpoint,
-                                       speed=self.tempo[0], waves=int(self.waves.get()), steps=steps, watch=None)
+                                       speed=self.tempo[0], waves=int(self.waves.get()), steps=steps, watch=None, starter=starter)
         self.views = make_views(self.args)
         self.checkpoint = None
         self.resume_btn.place_forget()
@@ -465,6 +537,11 @@ class Dashboard:
                     job = view.job
                     updates = getattr(job.get("policy"), "updates", 0)
                     body.insert("end", f"Materials {row['wallet']}     Shared build updates {updates}\n")
+                    if row.get("weapon"):
+                        body.insert("end", f"Starter   {row['weapon']}\n")
+                    if job.get("needs"):
+                        body.insert("end", "Previous wave   /   " + "   ".join(
+                            f"{k} {v:.0%}" for k,v in job["needs"].items()) + "\n")
                     gear = row.get("loadout", ())
                     body.insert("end", f"Direct DPS estimate {sum(dps(w['current']) for w in gear):.1f}    "
                                 f"Wave DPS {sum(measured(w) or 0 for w in gear):.1f}\n")
@@ -479,6 +556,8 @@ class Dashboard:
                               ("Weapons   /   base and current scaling", (line for w in gear for line in weapon_lines(w)))]
                     if not row.get("wave_ended"):
                         groups.insert(1, groups.pop(3))
+                        if self.threats.get():
+                            groups.insert(1, ("Predicted risk   /   0 low to 1 high", risk_lines(row)))
                     if row.get("wave_ended") and job.get("shop"):
                         groups[0], groups[1] = groups[1], groups[0]
                     for label, lines in groups:
@@ -623,6 +702,10 @@ class Dashboard:
             self.label(x+w-16, line, price_label(offer) if available else f"{offer['price']}  /  N/A",
                        color, 9, True, "e")
         hint = delta_label(pick["forecast"]) if pick.get("forecast") else "Selected in green   /   Click for details"
+        if "next_price" in pick:
+            hint = f"Reroll {state['rerolls']+1}   /   Estimated next cost {pick['next_price']}"
+        elif pick.get("bundle"):
+            hint = f"Plan for {len(pick['bundle'])} purchases   /   Click for details"
         self.label(x+14, y+h-16, state.get("failed", hint), RED if state.get("failed") else MUTED, 9)
 
     def tile(self, i, x, y, w, h):
@@ -685,6 +768,27 @@ class Dashboard:
                         if len(segment) >= 4:
                             c.create_line(*segment, fill=BLUE if ranged else GOLD, dash=(4, 3))
                         segment = []
+        risk = None
+        if player and self.threats.get():
+            risk, shots = predict(d)
+            for hit, _, _, obj in shots[:12]:
+                color = RED if hit <= 1 else GOLD
+                a, b = at(obj["x"], obj["y"])
+                if not (x0 <= a <= x1 and y0 <= b <= y1):
+                    continue
+                for t in (.25, .5, 1.):
+                    u, v = at(obj["x"]+obj.get("vx", 0)*t, obj["y"]+obj.get("vy", 0)*t)
+                    if not (x0 <= u <= x1 and y0 <= v <= y1):
+                        break
+                    c.create_line(a,b,u,v,fill=color,dash=(3,2))
+                    c.create_oval(u-1,v-1,u+1,v+1,fill=color,outline="")
+                    a,b = u,v
+            a,b = at(cx,cy)
+            for (dx,dy), score in zip(DIRECTIONS[1:], risk[1:]):
+                u,v = a+dx*16,b+dy*16
+                if x0 <= u <= x1 and y0 <= v <= y1:
+                    color = RED if score >= .55 else GOLD if score > .1 else MINT
+                    c.create_oval(u-2,v-2,u+2,v+2,fill=color,outline="")
         if not player:
             self.label((x0+x1)/2,(y0+y1)/2,"Waiting" if self.thread else "Preview",MUTED,10,True,"center")
         hovered = None
@@ -726,6 +830,9 @@ class Dashboard:
         if h>340:
             metrics += [("Enemies",len(d.get("enemies",[]))),("Trees",len(d.get("trees",[]))),
                         ("Shots",len(d.get("projectiles",[]))),("Damage",d.get("damage_taken",0))]
+        if risk and h > 235:
+            impact = min((hit for hit, _, _, _ in shots), default=2)
+            metrics.append(("Shot impact", f"{impact:.2f} s" if impact <= 1 else "-"))
         if hovered:
             metrics[-1]=("Enemy",hovered[:14])
         for j,(k,v) in enumerate(metrics):
@@ -749,7 +856,7 @@ class ExperimentMonitor(Dashboard):
         self.tempo = [self.config["speed"]]
         self.ranges = tk.BooleanVar(value=True)
         self.vectors = tk.BooleanVar(value=False)
-        root.title("BrotatoAI  /  Continued vs fresh")
+        root.title("BrotatoAI  /  Reference vs adaptive" if self.config.get("adaptive") else "BrotatoAI  /  Continued vs fresh")
         root.geometry("1220x840")
         root.minsize(1000, 700)
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
@@ -757,7 +864,8 @@ class ExperimentMonitor(Dashboard):
         self.canvas.bind("<Button-1>", self.inspect)
         self.control = self.button("Stop and save", self.control_run, RED, INK)
         self.control.place(relx=1, x=-24, y=16, width=138, height=32, anchor="ne")
-        for i, (name, variable) in enumerate([("Ranges", self.ranges), ("Vectors", self.vectors)]):
+        self.threats = tk.BooleanVar(value=True)
+        for i, (name, variable) in enumerate([("Ranges", self.ranges), ("Vectors", self.vectors), ("Risk", self.threats)]):
             tk.Checkbutton(root, text=name, variable=variable, bg=BG, fg=INK, selectcolor=PANEL,
                            activebackground=BG, activeforeground=INK).place(relx=1, x=-180-90*i, y=20, anchor="ne")
         from ab_progress import EvaluationProgress, History, PPO_METRICS
@@ -917,12 +1025,14 @@ class ExperimentMonitor(Dashboard):
                 counts = self.evaluation.refresh()
                 total = sum(counts.values())
                 fraction = total / (2*runs)
-                left, right = 424, w-370
+                left, right = 413, w-433
                 self.label(left, 22, f"{total} / {2*runs} runs", INK, 10, True)
                 self.label(right, 22, f"{fraction:.1%}", MINT, 10, True, "e")
                 c.create_rectangle(left,37,right,43,fill=GRID,outline="")
                 c.create_rectangle(left,37,left+(right-left)*fraction,43,fill=MINT,outline="")
-            for j, (arm, name) in enumerate([("A", "Continued"), ("B", "Fresh")]):
+            adaptive = self.config.get("adaptive")
+            names = ("Reference", "Adaptive") if adaptive else ("Continued", "Fresh")
+            for j, (arm, name) in enumerate(zip("AB", names)):
                 x = 24 + j * (area-36)/2
                 width = (area-60)/2
                 v = self.views[2*j]
@@ -930,12 +1040,17 @@ class ExperimentMonitor(Dashboard):
                 done = max(0, v.offset + v.total - self.config["starts"][arm]) if v else 0
                 if phase == "Interrupted":
                     done = self.saved[arm] - self.config["starts"][arm]
-                if v:
+                if adaptive and arm == "A":
+                    groups.append((target, 0))
+                elif v:
                     groups.append((done, v.total))
                 caption = f"{done:,} / {target:,}   {done/target:.1%}"
                 if self.show_runs:
                     done, target = counts[arm], runs
                     caption = f"{done} / {target} runs"
+                elif adaptive and arm == "A":
+                    done = target
+                    caption = f"Frozen  /  {self.config['start']:,}"
                 elif phase == "Finished":
                     done = target
                     caption = f"{self.config['starts'][arm]+target:,} steps"
@@ -947,8 +1062,10 @@ class ExperimentMonitor(Dashboard):
                 eta = training_eta(time.time()-self.started, target, groups)
                 if eta:
                     self.label(430, 31, f"Training left  ~{eta//60}h {eta%60:02d}m", MUTED, 10)
-            for cell, (x, y, cw, ch) in enumerate(cells(4,area-48,h-166)):
-                i = (0,2,1,3)[cell]
+            order = (2, 3) if adaptive and not self.show_runs else (0, 2, 1, 3)
+            self.tiles.clear()
+            for cell, (x, y, cw, ch) in enumerate(cells(len(order),area-48,h-166)):
+                i = order[cell]
                 self.tiles[i] = (x+24,y+116,cw,ch)
                 v = self.views[i]
                 if v and not self.thread:
@@ -958,6 +1075,8 @@ class ExperimentMonitor(Dashboard):
                                 "Model " + (v.job.get("variant") or "-"))
                 self.tile(i,*self.tiles[i])
             note = "Averages use up to 10 completed waves. Click an arena for details. Closing this monitor leaves training running."
+            if adaptive and phase == "Training":
+                note = "Only B trains. Risk dots show predicted danger by direction. Click an arena for build plans."
             if phase == "Interrupted":
                 note = ("Evaluation paused. Resume both continues from saved runs." if self.show_runs else
                         "Interrupted. Resume restores both checkpoints. See error.log in the experiment directory.")

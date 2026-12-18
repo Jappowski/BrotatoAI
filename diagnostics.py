@@ -31,3 +31,43 @@ class WaveTrace:
                               distance=round(distance(enemy)) if enemy else None,
                               enemies_150=sum(distance(e) <= 150 for e in before["enemies"]),
                               shots_150=sum(distance(s) <= 150 for s in before.get("projectiles", ()))))
+
+
+def completed_waves(folder, trials):
+    """Match only the final, complete sequence after a possible evaluation restart."""
+    import json
+    from collections import defaultdict
+    records = defaultdict(list)
+    for path in folder.glob("waves-*.jsonl"):
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                if "build" not in row:
+                    continue
+                key = row["worker"], row["run"], row["arm"]
+                if row["wave"] == 1:
+                    records[key].clear()
+                records[key].append(row)
+    for trial in trials:
+        rows = records.get((trial["arena"], trial["run"], trial["arm"]), [])
+        if not rows or [r["wave"] for r in rows] != list(range(1, len(rows)+1)):
+            continue
+        if sum(r["outcome"] == "cleared" for r in rows) == trial["waves"]:
+            yield from rows
+
+
+def wave_metrics(rows, arm, wave):
+    from statistics import mean
+    group = [r for r in rows if r["wave"] == wave and r["arm"] == arm]
+    if not group:
+        return {}
+    seconds = sum(r["decisions"]/(r.get("decisions_per_game_second") or 10) for r in group)
+    def actions(*names):
+        return mean(sum(o["action"] in names and not o.get("failed") for o in r["build"]["choices"])
+                    for r in group)
+    return dict(entered=len(group), cleared=sum(r["outcome"] == "cleared" for r in group),
+                wallet=mean(r["build"]["wallet"] for r in group),
+                weapons=mean(len(r["build"]["weapons"]) for r in group),
+                buys=actions("buy", "replace"), rerolls=actions("reroll"),
+                damage=sum(r["damage_taken"] for r in group)/seconds if seconds else None,
+                kills=sum(r["kills"] for r in group)/seconds if seconds else None)

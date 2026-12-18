@@ -1,9 +1,18 @@
 # Appended only to the per-process dashboard worker. Never loaded by the regular game.
+var next_starter = ""
+var starter_catalog = []
+var starter_sent = false
 var dashboard_pending = false
 var dashboard_started = false
 var dashboard_time = 0
 
 func dashboard_message(line):
+    if line.begins_with("KIT|"):
+        if training and not blocked and not reset_pending:
+            var parts = line.split("|")
+            if parts.size() == 3 and parts[1] == str(authorized_arena):
+                next_starter = parts[2]
+        return true
     if line.begins_with("PICK|"):
         select_offer(line.split("|"))
         return true
@@ -205,6 +214,19 @@ func can_sell(run, w):
         and not run.get_player_effect_bool(keys.lock_current_weapons_hash, 0)
         and not run.get_player_effect_bool(keys.burn_weapon_give_primitive_bonus_hash, 0))
 
+func apply_starter():
+    if next_starter == "":
+        return true
+    var player_data = get_node("/root/RunData").players_data[0]
+    for candidate in player_data.current_character.starting_weapons:
+        if candidate.my_id == next_starter:
+            starter_sent = true
+            player_data.selected_weapon = candidate
+            next_starter = ""
+            return true
+    stop_training("Requested weapon is unavailable for this character.")
+    return false
+
 func build_frame(data):
     data.trees_destroyed = trees_destroyed
     if not training or reset_pending:
@@ -222,6 +244,16 @@ func build_frame(data):
             stats[names[key]] = value
     stats.stat_materials = run.get_player_gold(0)
     stats.stat_levels = run.players_data[0].current_level
+    if OS.get_environment("BROTATOAI_STARTERS") == "1" and run.current_wave == 1 and not wave_ended and not starter_sent:
+        if starter_catalog.empty():
+            for candidate in run.players_data[0].current_character.starting_weapons:
+                var info = weapon_info(candidate)
+                info.effects = {}
+                for effect in candidate.effects:
+                    if effect.key and typeof(effect.value) in [TYPE_INT, TYPE_REAL]:
+                        info.effects[effect.key] = effect.value
+                starter_catalog.append(info)
+        data.starters = starter_catalog
     data.stats = stats
     data.picked_seq = picked_seq
     var player_data = run.players_data[0]
@@ -295,7 +327,7 @@ func scan_offers(node, offers, shop, bonuses):
             var card = null
             if action == "reroll":
                 var cost = node.get("_value")
-                if not enabled or rerolls >= 2 or not typeof(cost) in [TYPE_INT, TYPE_REAL] or cost < 0 or cost > get_node("/root/RunData").get_player_gold(0):
+                if not enabled or not typeof(cost) in [TYPE_INT, TYPE_REAL] or cost < 0 or cost > get_node("/root/RunData").get_player_gold(0):
                     return
                 offer.price = cost
             elif not enabled and action != "buy":

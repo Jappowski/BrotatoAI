@@ -26,6 +26,28 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(trace.hits[0]["damage"], 4)
         self.assertEqual(trace.hits[0]["enemies_150"], 1)
 
+    def test_wave_details_exclude_abandoned_attempts(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from diagnostics import completed_waves, wave_metrics
+        row = dict(worker=1, arm="A", run=1, wave=1, outcome="cleared",
+                   build=dict(wallet=20, weapons=["weapon_smg_1"], choices=[]),
+                   kills=10, damage_taken=5, decisions=100, decisions_per_game_second=10)
+        last = dict(row, wave=2, outcome="death",
+                    build=dict(wallet=40, weapons=["weapon_smg_1"], choices=[
+                        dict(action="replace", failed="Sale only"), dict(action="reroll")]))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"waves-1.jsonl").write_text("\n".join(map(json.dumps, [
+                dict(row, damage_taken=100), row, last, dict(row, run=2)])))
+            rows = list(completed_waves(folder, [dict(arena=1, arm="A", run=1, waves=1)]))
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(wave_metrics(rows, "A", 1)["damage"], .5)
+        metrics = wave_metrics(rows, "A", 2)
+        self.assertEqual((metrics["rerolls"], metrics["buys"], metrics["cleared"]), (1, 0, 0))
+        self.assertEqual(wave_metrics(rows, "B", 2), {})
+
     def test_motion(self):
         item = scene()
         metrics = Motion(item)

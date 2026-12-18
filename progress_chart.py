@@ -5,8 +5,9 @@ import zipfile
 from statistics import mean
 
 from weapon_math import ARMED
+from threats import AWARE
 
-FRESH = f"From scratch  /  {ARMED} inputs"
+FRESH = f"From scratch  /  {AWARE} inputs"
 
 
 def models(root=Path("runs")):
@@ -24,7 +25,7 @@ def models(root=Path("runs")):
                     meta = json.loads(archive.read("data"))
                 size = int(meta["observation_space"]["_shape"][0])
                 count = int(meta["num_timesteps"])
-                if size not in (167, 391, ARMED):
+                if size not in (167, 391, ARMED, AWARE):
                     continue
                 stamp = path.parent.name
                 kind = path.stem if path.stem in ("latest", "best") else "snapshot"
@@ -34,6 +35,8 @@ def models(root=Path("runs")):
                     settings = path.parent.parent / "experiment.json"
                     if settings.exists() and json.loads(settings.read_text()).get("transfer"):
                         variant = "A Continued" if path.parent.name == "A" else "B Fresh"
+                    if settings.exists() and json.loads(settings.read_text()).get("adaptive"):
+                        variant = "B Reference" if path.parent.name == "A" else "B Adaptive"
                     stamp = path.parent.parent.name
                     label = f"{variant}  /  {count:,} steps  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
                 found.append((path.stat().st_mtime_ns, label, path))

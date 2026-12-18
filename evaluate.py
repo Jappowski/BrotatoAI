@@ -13,7 +13,7 @@ import time
 import torch
 from stable_baselines3 import PPO
 from bot import choose
-from brotato_env import LEGACY, RICH, ARMED
+from brotato_env import LEGACY, RICH, ARMED, AWARE
 from clients import launch_dashboard
 from ppo import LiveEnv, Progress
 
@@ -21,7 +21,7 @@ from ppo import LiveEnv, Progress
 def evaluate_worker(index, args, models, stop, folder):
     p = Progress(args)
     p.stop = stop
-    p.features = ARMED
+    p.features = AWARE
     setup = ("character_well_rounded", "weapon_smg_1", 3)
     job = dict(index=index, key=secrets.token_hex(24), setup=setup, deadline=time.monotonic()+90)
     job["launch"] = functools.partial(launch_dashboard, index, job)
@@ -75,7 +75,7 @@ def main():
     torch.set_num_threads(1)
     models = [("old", PPO.load(args.old, device="cpu")), ("new", PPO.load(args.new, device="cpu")), ("bot", None)]
     for _, model in models[:2]:
-        if model.observation_space.shape[0] not in (LEGACY, RICH, ARMED):
+        if model.observation_space.shape[0] not in (LEGACY, RICH, ARMED, AWARE):
             raise ValueError("Unsupported policy")
     folder = Path("runs/evaluation") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     folder.mkdir(parents=True)

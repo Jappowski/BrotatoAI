@@ -78,7 +78,22 @@ class Episodes:
             self.setup = setup
         if outcome(old) == "cleared" and old["wave"] < limit:
             return self.advance(old)
-        self.game.client.sendall(f"RESET|{old['arena_id']}|{old['ms']}\n".encode("ascii"))
+        kit = ""
+        if self.job:
+            self.job.update(needs={}, recent=(), shop=())
+        if self.job.get("starter_mode"):
+            if old.get("starters") and not hasattr(self, "starters"):
+                self.starters = old["starters"]
+                self.initial_stats = old["stats"]
+            character, default, danger = self.job["setup"]
+            choice = default
+            if self.job["starter_mode"] != "Fixed":
+                choice = self.job["policy"].starter(character, danger, self.starters,
+                                                    self.initial_stats, self.job["starter_mode"])
+            self.setup = character, choice, danger
+            self.job["starter"] = choice
+            kit = f"KIT|{old['arena_id']}|{choice}\n"
+        self.game.client.sendall(f"{kit}RESET|{old['arena_id']}|{old['ms']}\n".encode("ascii"))
         deadline = time.monotonic() + 10
         for row in self.stream:
             if not row.get("training") or time.monotonic() > deadline:
@@ -95,6 +110,8 @@ class Episodes:
         pending = None
         self.job["shop"] = ()
         toggled = set()
+        visited = {}
+        last_price = None
         for row in self.stream:
             if not row.get("training") or time.monotonic() > deadline:
                 raise RuntimeError(row.get("training_error") or "Upgrade or shop transition timed out.")
@@ -125,6 +142,9 @@ class Episodes:
                 pending["arena"] = old["arena_id"]
                 pending["after"] = row.get("wallet")
                 self.decisions.append(pending)
+                deadline = time.monotonic() + 27
+                if pick["action"] == "reroll":
+                    last_price = pick["price"]
                 self.job["shop"] = tuple(self.decisions)
                 if pick["action"] != "go":
                     name = f"{pick['sold']} -> {pick['id']}" if "sold" in pick else pick["id"]
@@ -139,8 +159,13 @@ class Episodes:
                 self.frame = row
                 return row
             if any(o.get("available", True) for o in row.get("offers", ())) and (not pending or row["ms"] - pending["ms"] > 500):
-                if len(self.decisions) >= 24:
-                    raise RuntimeError("Too many choices between waves.")
+                row["needs"] = self.job.get("needs", {})
+                row["previous_price"] = last_price
+                if any(o["action"] == "go" for o in row["offers"]):
+                    signature = (row.get("wallet"), tuple(row.get("weapons", ())), tuple(row.get("items", ())),
+                                 tuple((o["id"], o.get("locked")) for o in row["offers"] if o["action"] == "buy"))
+                    visited[signature] = visited.get(signature, 0) + 1
+                    row["exit_loop"] = visited[signature] >= 3
                 row["remaining"] = self.job["waves"] - old["wave"]
                 if pending and pending.get("sold"):
                     # An expired purchase command must never trigger a second sale.

@@ -29,6 +29,9 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
     progress.features = ARMED
     progress.stop = stop
     progress.job = job(index, speed, waves=waves)
+    adaptive = getattr(shops["B"], "adaptive", None) is not None
+    if adaptive:
+        progress.job["starter_mode"] = "Fixed"
     progress.job["movement_log"] = folder / f"movement-{index}.jsonl"
     path = folder / f"runs-{index}.jsonl"
     completed = records(path)
@@ -46,13 +49,19 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
                 arm = assignment(index, n)
                 model = models[arm]
                 progress.job["policy"] = shops[arm]
+                if adaptive:
+                    from threats import AWARE
+                    progress.job["starter_mode"] = "AI" if arm == "B" else "Fixed"
+                    progress.features = env.size = AWARE if arm == "B" else ARMED
                 progress.job.update(variant=arm, run=n+1, runs=count, recent=(), shop=())
                 progress.checkpoint = model.num_timesteps
                 trial = dict(arm=arm, arena=index, run=n+1, waves=0, damage=0, earned=0, trees=0)
                 for wave in range(1, waves+1):
                     progress.job["wave"] = wave
                     obs, info = env.reset()
-                    if env.session.setup != SETUP or info["frame"]["wave"] != wave:
+                    expected = (SETUP[0], progress.job.get("starter", SETUP[1]), SETUP[2])
+                    trial["weapon"] = expected[1]
+                    if env.session.setup != expected or info["frame"]["wave"] != wave:
                         raise RuntimeError(f"Arena {index}: wrong wave or setup.")
                     start = info["frame"]["gold"]
                     while True:
@@ -91,9 +100,9 @@ def summary(root):
             continue
         kl = [r["approx_kl"] for r in updates if r.get("approx_kl") is not None]
         result[arm] = dict(runs=len(runs), wins=sum(r["waves"] == limit for r in runs),
-                           median_approx_kl=median(kl), kl_samples=len(kl),
-                           max_approx_kl=max(kl),
-                           clip_fraction=mean(r["clip_fraction"] for r in updates),
+                           median_approx_kl=median(kl) if kl else None, kl_samples=len(kl),
+                           max_approx_kl=max(kl, default=None),
+                           clip_fraction=mean(r["clip_fraction"] for r in updates) if updates else None,
                            epochs=sum(r["epochs"] for r in updates),
                            **{key: mean(r[key] for r in runs) for key in ("waves", "damage", "earned", "trees")})
     return result
@@ -114,6 +123,7 @@ def compare(root, count):
     from stable_baselines3 import PPO
     from build_policy import BuildPolicy
     from weapon_math import ARMED
+    from threats import AWARE
     config = json.loads((root/"experiment.json").read_text())
     folder = root/"eval"
     folder.mkdir(exist_ok=True)
@@ -122,7 +132,9 @@ def compare(root, count):
     for arm in "AB":
         path = root/arm/"latest.zip"
         model = PPO.load(path, device="cpu")
-        if model.num_timesteps != config.get("starts", {}).get(arm, config["start"]) + config["steps"] or model.observation_space.shape != (ARMED,):
+        steps = 0 if config.get("adaptive") and arm == "A" else config["steps"]
+        size = AWARE if config.get("adaptive") and arm == "B" else ARMED
+        if model.num_timesteps != config.get("starts", {}).get(arm, config["start"]) + steps or model.observation_space.shape != (size,):
             raise ValueError(f"{arm}: wrong checkpoint or incomplete trial.")
         models[arm] = model
     source = Path(config["source"])
@@ -133,7 +145,7 @@ def compare(root, count):
         checkpoint = root/arm/"latest.zip" if config.get("transfer") else source
         if not checkpoint.with_suffix(".build.json").exists():
             raise ValueError(f"{arm}: missing build policy.")
-        shops[arm] = BuildPolicy(folder, checkpoint, frozen=True)
+        shops[arm] = BuildPolicy(folder, checkpoint, frozen=True, adaptive=models[arm].observation_space.shape == (AWARE,))
     stop = threading.Event()
     with ThreadPoolExecutor(4) as pool:
         tasks = [pool.submit(evaluate, i, folder, count//2, config["speed"], models, shops, stop, config["waves"])

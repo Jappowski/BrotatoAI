@@ -106,9 +106,11 @@ def prior(state, offer):
 
 
 class BuildPolicy:
-    def __init__(self, folder, resume=None, frozen=False):
+    def __init__(self, folder, resume=None, frozen=False, adaptive=False):
         self.frozen = frozen
         self.lock = threading.Lock()
+        self.adaptive = None
+        data = {}
         self.log = folder / "choices.jsonl"
         self.weights = {}
         self.updates = 0
@@ -122,10 +124,36 @@ class BuildPolicy:
                 self.updates = data["updates"]
                 self.baselines = data.get("baselines", {})
 
+        if adaptive:
+            from adaptive import RunLearner
+            self.adaptive = RunLearner(data.get("adaptive", {}))
+
+    def starter(self, character, danger, gear, stats, mode):
+        with self.lock:
+            return self.adaptive.starter(character, danger, gear, stats, mode, self.frozen)
+
+    def wave_result(self, worker, decisions, record, outcome, limit):
+        if self.frozen:
+            return
+        if not self.adaptive:
+            if decisions:
+                self.learn(worker, decisions, record, outcome)
+            return
+        with self.lock:
+            self.adaptive.finish(worker, decisions, record, outcome, limit)
+            self.updates += len(decisions)
+            if decisions:
+                with self.log.open("a", encoding="utf-8") as log:
+                    print(json.dumps(dict(worker=worker, decisions=decisions, outcome=outcome,
+                                          result=record, updates=self.updates)), file=log)
+
     def save(self, checkpoint):
         with self.lock:
             tmp = checkpoint.with_suffix(".build.tmp")
-            tmp.write_text(json.dumps(dict(weights=self.weights, updates=self.updates, baselines=self.baselines)))
+            data = dict(weights=self.weights, updates=self.updates, baselines=self.baselines)
+            if self.adaptive:
+                data["adaptive"] = dict(net=self.adaptive.net.save(), starts=self.adaptive.starts)
+            tmp.write_text(json.dumps(data))
             tmp.replace(checkpoint.with_suffix(".build.json"))
 
     def predict(self, vector):
@@ -136,15 +164,29 @@ class BuildPolicy:
         state["loadout"] = row.get("loadout", [])
         state["bonuses"] = row.get("bonuses", {})
         state["offers"] = [o.copy() for o in row["offers"]]
+        # Keep Godot button indices stable, including in the legacy reference.
+        if not self.adaptive and row.get("rerolls", 0) >= 2:
+            for offer in state["offers"]:
+                if offer["action"] == "reroll":
+                    offer["available"] = False
         for o in state["offers"]:
+            if row.get("exit_loop") and o["action"] != "go":
+                o["available"] = False
             if o["action"] in ("lock", "unlock"):
                 if (o["shop_slot"], o["id"]) in row.get("toggled", ()) or (o["action"] == "lock" and row.get("remaining") == 1):
                     o["available"] = False
         state["offers"] = [dict(o, forecast=forecast(state, o)) for o in trade_options(state)]
         state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
+        if self.adaptive:
+            from adaptive import evaluate, rank
+            state.update(needs=row.get("needs", {}), previous_price=row.get("previous_price"))
+            evaluate(state)
         with self.lock:
             scores = [prior(state, o) + self.predict(features(state, o)) if o.get("available", True) else None
                       for o in state["offers"]]
+            if self.adaptive:
+                scores = [rank(state, o, score, self.adaptive.net) if score is not None else None
+                          for o, score in zip(state["offers"], scores)]
             explore = not self.frozen and random.random() < 0.15
             legal = [i for i, o in enumerate(state["offers"]) if o.get("available", True)]
             best = max(scores[i] for i in legal)

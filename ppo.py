@@ -131,6 +131,8 @@ class LiveEnv(BrotatoEnv):
         obs, info = super().reset(**kwargs)
         p = self.progress
         self.motion = Motion(info["frame"])
+        self.start_gold = info["frame"]["gold"]
+        self.start_hp = (info["frame"].get("stats") or {}).get("stat_max_hp") or 20
         if getattr(self, "job", {}).get("variant"):
             from diagnostics import WaveTrace
             self.trace = WaveTrace(info["frame"], self.session.decisions)
@@ -163,8 +165,12 @@ class LiveEnv(BrotatoEnv):
         if hasattr(self, "trace"):
             record.update(arm=self.job["variant"], run=self.job["run"], worker=self.job["index"],
                           build=self.trace.build, hits=self.trace.hits)
-        if self.session.decisions:
-            self.job["policy"].learn(self.job["index"], self.session.decisions, record, info["outcome"])
+        if getattr(self, "job", {}).get("policy"):
+            from adaptive import needs
+            record["earned"] = record["gold"] - self.start_gold
+            self.job["needs"] = needs(record, p.motion, self.start_hp)
+            self.job["policy"].wave_result(self.job["index"], self.session.decisions, record,
+                                           info["outcome"], self.job["waves"])
             self.session.decisions.clear()
         record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
         record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],

@@ -46,12 +46,14 @@ def settings(source, steps, speed, seed, transfer=False):
 
 
 def plan(root, arm, config):
-    from ppo import checkpoint_steps
     start = config["starts"][arm]
-    source = None if config["transfer"] and arm == "B" else Path(config["source"])
+    if config.get("adaptive") and arm == "A":
+        return Path(config["source"]), 0
+    source = None if config["transfer"] and arm == "B" and not config.get("adaptive") else Path(config["source"])
     target = start + config["steps"]
     latest = root/arm/"latest.zip"
     if latest.exists():
+        from ppo import checkpoint_steps
         saved = checkpoint_steps(latest)
         if not start <= saved <= target or not latest.with_suffix(".build.json").exists():
             raise ValueError(f"Invalid checkpoint pair for {arm}.")
@@ -65,10 +67,17 @@ def trial(arm, root, config, stop):
     try:
         source, steps = plan(root, arm, config)
         if not steps:
+            if config.get("adaptive") and arm == "A":
+                import shutil
+                folder.mkdir(exist_ok=True)
+                for suffix in (".zip", ".build.json"):
+                    shutil.copyfile(source.with_suffix(suffix), folder / ("latest"+suffix))
             return
         args = argparse.Namespace(resume=source, speed=config["speed"], workers=2, setup=SETUP,
                                   waves=config["waves"], steps=steps, seed=config["seed"],
                                   experiment=config["settings"][arm], learn_shop=config["transfer"],
+                                  adaptive=bool(config.get("adaptive")),
+                                  starter="AI" if config.get("adaptive") else "Fixed",
                                   restarting=folder.exists(), watch=None)
         views = make_views(args)
         for index, view in enumerate(views, 1 if arm == "A" else 3):
@@ -140,6 +149,7 @@ def main():
     parser.add_argument("--speed", type=float, default=3)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--transfer", action="store_true", help="A continues, B starts fresh, both learn shopping")
+    parser.add_argument("--adaptive", action="store_true", help="Compare the frozen source against adaptive continuation")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--runs", type=int, help="Automatic frozen evaluation attempts per variant")
     args = parser.parse_args()
@@ -148,7 +158,11 @@ def main():
         config = json.loads((root/"experiment.json").read_text())
     else:
         steps = args.steps if args.steps is not None else (250000 if args.transfer else 10000)
-        config = settings(args.source, steps, args.speed, args.seed, args.transfer)
+        if args.adaptive and args.transfer:
+            parser.error("Choose either --adaptive or --transfer.")
+        config = settings(args.source, steps, args.speed, args.seed, args.transfer or args.adaptive)
+        if args.adaptive:
+            config.update(adaptive=True, starts=dict(A=config["start"], B=config["start"]))
         config["runs"] = args.runs if args.runs is not None else (20 if args.transfer else 0)
         if config["runs"] < 0 or config["runs"] % 4:
             parser.error("Choose zero or a multiple of four evaluation attempts per variant.")

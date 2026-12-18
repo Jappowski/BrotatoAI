@@ -14,7 +14,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
-from brotato_env import RICH, LEGACY, ARMED
+from brotato_env import RICH, LEGACY, ARMED, AWARE
 from arena_ppo import ArenaPPO
 from build_policy import BuildPolicy
 from training import outcome, reward
@@ -66,7 +66,7 @@ class ArenaGroup(DummyVecEnv):
 
         def prepare(i, env):
             _, info = env.reset(seed=self._seeds[i])
-            if hasattr(env, "job") and env.session.setup != env.job["setup"]:
+            if hasattr(env, "job") and not env.job.get("starter_mode") and env.session.setup != env.job["setup"]:
                 raise RuntimeError(f"Worker {i+1} loaded {env.session.setup} instead of the selected setup.")
             self.reset_infos[i] = info
             env.session.hold(True)
@@ -88,7 +88,7 @@ class ArenaGroup(DummyVecEnv):
             return env.session.setup
 
         setups = self.both(prepare)
-        if any(s != setups[0] for s in setups):
+        if not getattr(self.envs[0], "job", {}).get("starter_mode") and any(s != setups[0] for s in setups):
             raise RuntimeError("Choose the same character, weapon and danger on all clients.")
         self._reset_seeds()
         self._reset_options()
@@ -276,8 +276,9 @@ def train(args, views, folder):
     algorithm = ArenaPPO if hasattr(views[0], "job") else PPO
     model = algorithm.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
     source_size = model.observation_space.shape[0] if model else RICH
-    size = ARMED if algorithm is ArenaPPO else source_size
-    if source_size not in (LEGACY, RICH, ARMED):
+    adaptive = algorithm is ArenaPPO and getattr(args, "adaptive", not experiment)
+    size = AWARE if adaptive else ARMED if algorithm is ArenaPPO else source_size
+    if source_size not in (LEGACY, RICH, ARMED, AWARE):
         raise ValueError("Unsupported model inputs.")
     offset = model.num_timesteps if model else 0
     for p in views:
@@ -289,7 +290,7 @@ def train(args, views, folder):
         p.goal = p.target = offset + args.steps
         p.status = "Waiting for Brotato"
     (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
-        workers=len(views), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
+        workers=len(views), starter=getattr(args, "starter", "Fixed"), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
     print("Parallel run:", folder.resolve())
     with ExitStack() as stack:
         mode = "a" if getattr(args, "restarting", False) else "x"
@@ -297,9 +298,11 @@ def train(args, views, folder):
         group = ArenaGroup(views, logs)
         stack.callback(group.close)
         if hasattr(views[0], "job"):
-            group.policy = BuildPolicy(folder, args.resume, frozen=bool(experiment) and not getattr(args, "learn_shop", False))
+            group.policy = BuildPolicy(folder, args.resume, adaptive=adaptive, frozen=bool(experiment) and not getattr(args, "learn_shop", False))
             for view in views:
                 view.job["policy"] = group.policy
+                if adaptive and getattr(args, "starter", "Fixed") != "Fixed":
+                    view.job["starter_mode"] = args.starter
                 view.job["movement_log"] = folder / f"movement-{view.job['index']}.jsonl"
             group.speed_log = stack.enter_context((folder/"speed.jsonl").open(mode, encoding="utf-8"))
         if model is not None and size == source_size:
@@ -323,6 +326,10 @@ def train(args, views, folder):
             options = dict(experiment, seed=args.seed) if experiment else dict(
                 n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
                 batch_size=30 if len(views)==3 else 50, learning_rate=0.0003)
+            if adaptive and not experiment:
+                options.update(n_steps={1:1000, 2:500, 3:340, 4:250}[len(views)],
+                               batch_size=60 if len(views)==3 else 100, learning_rate=.0001,
+                               target_kl=.03, n_epochs=5)
             fresh = algorithm("MlpPolicy", group, device="cpu", tensorboard_log=tb, verbose=0 if experiment else 1,
                               **options)
             model = migrate(model, fresh) if model is not None else fresh
