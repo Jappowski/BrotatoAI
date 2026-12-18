@@ -5,8 +5,17 @@ var starter_sent = false
 var dashboard_pending = false
 var dashboard_started = false
 var dashboard_time = 0
+var sync_seq = -1
 
 func dashboard_message(line):
+    if line.begins_with("SYNC|"):
+        var sync = line.split("|")
+        if training and not blocked and not reset_pending and hold_until == 0:
+            if sync.size() == 3 and sync[1] == str(authorized_arena) and sync[2].is_valid_integer():
+                # Only a snapshot produced after this request can carry its sequence.
+                sync_seq = int(sync[2])
+                next_frame = 0
+        return true
     if line.begins_with("KIT|"):
         if training and not blocked and not reset_pending:
             var parts = line.split("|")
@@ -259,6 +268,7 @@ func apply_starter():
     return false
 
 func build_frame(data):
+    data.sync_seq = sync_seq
     data.trees_destroyed = trees_destroyed
     if not training or reset_pending:
         return

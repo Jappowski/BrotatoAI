@@ -206,6 +206,8 @@ class Episodes:
             raise ValueError("Invalid movement vector.")
         line = f"{prior['seq']}|AI|{x:.7f}|{y:.7f}|{self.speed:.3f}\n"
         self.game.client.sendall(line.encode("ascii"))
+        syncing = None
+        skipped = 0
         for row in self.stream:
             if not row.get("training") or row["arena_id"] != prior["arena_id"]:
                 raise RuntimeError(row.get("training_error") or "Training interrupted.")
@@ -216,9 +218,15 @@ class Episodes:
             age = row["ms"] - prior["ms"]
             ready = row["control_ready"] and not row["paused"]
             confirmed = row.get("last_action_seq") == prior["seq"]
-            if confirmed and ready and row["mode"] == "AI":
+            if syncing is not None:
+                if time.monotonic() - syncing >= 3:
+                    raise RuntimeError(f"Movement sync timed out after {skipped} buffered frames.")
+                if row.get("sync_seq") != prior["seq"]:
+                    skipped += 1
+                    continue
+            elif confirmed and ready and row["mode"] == "AI":
                 break
-            if not confirmed and age < 300 and not row["paused"]:
+            if syncing is None and not confirmed and age < 300 and not row["paused"]:
                 continue
             # A death or wave transition may reach telemetry after control disappears.
             # Never unpause a game or reuse the rejected command.
@@ -229,6 +237,15 @@ class Episodes:
                               "arena_id", "wave", "seq", "last_action_seq", "mode", "paused", "control_ready")})
             retry = (ready and row["mode"] in ("AI", "MANUAL") and self.refreshes < 3
                      and self.job.get("movement_log") is not None)
+            if retry and syncing is None and "sync_seq" in row:
+                # The first readable frame can still be seconds behind the game.
+                # Drain the TCP backlog without sending more movement commands.
+                syncing = time.monotonic()
+                self.game.client.sendall(f"SYNC|{prior['arena_id']}|{prior['seq']}\n".encode("ascii"))
+                skipped = 1
+                continue
+            if syncing is not None:
+                detail.update(skipped=skipped, sync_ms=round(1000*(time.monotonic()-syncing)))
             if self.job.get("movement_log"):
                 with self.job["movement_log"].open("a", encoding="utf-8") as log:
                     print(json.dumps(dict(detail, retry=retry)), file=log)

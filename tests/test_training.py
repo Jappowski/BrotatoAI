@@ -105,6 +105,37 @@ class EpisodeTests(unittest.TestCase):
             self.assertNotIsInstance(error.exception, RefreshMovement)
             session.game.client.sendall.assert_called_once()
 
+    def test_sync_drains_expired_frames_before_retrying(self):
+        stale = sample(seq=145342, ms=362, mode="MANUAL", sync_seq=-1)
+        fresh = dict(stale, seq=145362, ms=2000, sync_seq=145333)
+        session = self.dashboard(stale, dict(stale, seq=145349, ms=709),
+                                 dict(stale, seq=145355, ms=1633),
+                                 dict(stale, seq=145361, ms=1939), fresh,
+                                 sample(seq=145363, ms=2050, last_action_seq=145362))
+        session.frame = sample(seq=145333)
+        with self.assertRaises(RefreshMovement):
+            session.step((1, 0))
+        self.assertIs(session.frame, fresh)
+        self.assertEqual(session.refreshes, 1)
+        self.assertEqual(session.game.client.sendall.call_count, 2)
+        session.game.client.sendall.assert_called_with(b"SYNC|1|145333\n")
+        self.assertIsNone(session.step((0, 1))[2])
+        session.game.client.sendall.assert_called_with(b"145362|AI|0.0000000|1.0000000|1.000\n")
+
+    def test_sync_respects_stop_and_terminal_messages(self):
+        stale = sample(seq=9, ms=370, mode="MANUAL", sync_seq=-1)
+        for changes in (dict(control_locked=True), dict(ppo_hold=True), dict(training=False),
+                        dict(arena_id=2), dict(sync_seq=1, ms=1200, paused=True)):
+            session = self.dashboard(stale, dict(stale, **changes))
+            with self.assertRaises(RuntimeError) as error:
+                session.step((0, 0))
+            self.assertNotIsInstance(error.exception, RefreshMovement)
+        session = self.dashboard(stale, dict(stale, deaths=1))
+        self.assertEqual(session.step((0, 0))[2], "death")
+        with patch("training.time.monotonic", side_effect=[0, 3.1]):
+            with self.assertRaisesRegex(RuntimeError, "sync timed out"):
+                self.dashboard(stale, stale).step((0, 0))
+
     def test_refresh_limit(self):
         session = self.dashboard(*(sample(seq=i+1, ms=i*400) for i in range(1, 5)))
         for _ in range(3):
