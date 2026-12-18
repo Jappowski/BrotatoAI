@@ -31,6 +31,9 @@ def models(root=Path("runs")):
                 label = f"{count:,} steps  /  {size} inputs  /  {kind}  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
                 if group == "ab":
                     variant = "A Original" if path.parent.name == "A" else "B Lower rate"
+                    settings = path.parent.parent / "experiment.json"
+                    if settings.exists() and json.loads(settings.read_text()).get("transfer"):
+                        variant = "A Continued" if path.parent.name == "A" else "B Fresh"
                     stamp = path.parent.parent.name
                     label = f"{variant}  /  {count:,} steps  /  {stamp[4:8]} {stamp[9:11]}:{stamp[11:13]}:{stamp[13:15]}"
                 found.append((path.stat().st_mtime_ns, label, path))

@@ -14,7 +14,7 @@ Run **Visualizer.cmd** with Steam open. The dashboard uses the local training en
 
 ### Waves, upgrades and shopping
 
-**Waves** sets the last wave of each run, from 1 to 5 (default 3). The dashboard starts again from wave 1 on death or completion of the last selected wave. Each wave is a separate PPO episode. Between waves each worker uses native game actions to choose upgrades, take or recycle crate items, buy affordable offers, combine eligible weapons and reroll the shop up to twice per visit. It can also save money, leave or manage the build using the following actions.
+**Waves** sets the last wave of each run, from 1 to 10 (default 3). The dashboard starts again from wave 1 on death or completion of the last selected wave. Each wave is a separate PPO episode. Between waves each worker uses native game actions to choose upgrades, take or recycle crate items, buy affordable offers, combine eligible weapons and reroll the shop up to twice per visit. It can also save money, leave or manage the build using the following actions.
 
 - **Sell** recycles an equipped weapon through the game and credits materials. The launcher protects the last weapon and weapons newly acquired during this visit. Selling is disabled when the run locks current weapons or uses special burning rules.
 - **Replace** compares an affordable swap when slots are full or recycling can fund a purchase. It estimates the net price, direct DPS, maximum reach and numeric weapon set bonuses lost or gained. The bot confirms the sale, checks the same shop slot, ID, price and budget again, then buys. These are separate game actions. A sale cannot be undone. If the second step fails, the visit records the incomplete trade and excludes it from learning.
@@ -53,6 +53,24 @@ The chart selector shows **Reward**, **Survival %**, **Damage taken**, **Trees c
 Each map shows the shared policy's movement command in white. Hover over enemies to inspect types. Each worker tracks its own HP, gold, kills, local episode, reward and decision rate. The PPO update counter and total steps are shared. Budgets round up to complete rollouts (500 combined steps, or 510 with three workers).
 
 **Data and isolation.** Only the dedicated dashboard clients accept automatic start. The launcher creates their configuration under the installed game's BrotatoAI folder. They use `%APPDATA%\BrotatoAI\arena-01` through `arena-04` and loopback ports 27861 through 27864. Each start resets those arenas' in-game runs. Existing manual worker profiles use different directories. Steam account features, including achievements, may be shared. Training results stay under `runs/parallel/SESSION`. The session metadata records starting choices. The speed log records changes by combined step. Per-episode speed is the final applied value.
+
+## Continued versus fresh training
+
+Close other isolated games and keep Steam running. Run from the repository directory. Use a trusted 511-input checkpoint with a matching build file. Replace the sample path with your local baseline.
+
+```powershell
+.\.venv\Scripts\python.exe -B ab_train.py runs/ab/<previous-experiment>/A/latest.zip --transfer --steps 250000 --speed 3 --runs 20
+```
+
+The two processes each train two arenas with Well-Rounded, SMG, Danger 3 and a ten-wave limit. A continues the source movement optimizer and build policy. B starts with fresh PPO weights and an empty learned shopping model. Both retain the same shop rules and initial preferences. Each pair learns its own shopping decisions. Both use a learning rate of 0.0001, up to 5 epochs, minibatches of 100, a combined rollout of 1000 and a target KL of 0.03. A 225,000-step baseline produces targets of 475,000 and 250,000. The original source stays intact.
+
+Open **Visualizer.cmd** during the experiment to see the four arenas. Closing the monitor leaves training running. **Stop and save** pauses the experiment by ending both trainers. **Resume both** starts new arenas from each group's last saved pair. Keep the source files in place. To resume from the command line, run the following command using the experiment directory printed at launch.
+
+```powershell
+.\.venv\Scripts\python.exe -B ab_train.py --resume runs/ab/<experiment>
+```
+
+After both targets are reached, the trainer starts 20 evaluation attempts per variant by default. Each arena alternates between variants with its corresponding shop model. Both movement and shop decisions are frozen and deterministic during evaluation. A win requires ten clears. The trainer records each attempt in the experiment's eval folder and writes summary.json at the end. Use **A/B results** for the comparison. The game's random spawns and offers differ between runs.
 
 ## PPO A/B experiment
 

@@ -270,7 +270,7 @@ def migrate(old, new):
 
 def train(args, views, folder):
     torch.set_num_threads(1)
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=getattr(args, "restarting", False))
     tb = str(folder / "tensorboard")
     experiment = getattr(args, "experiment", None)
     algorithm = ArenaPPO if hasattr(views[0], "job") else PPO
@@ -292,14 +292,15 @@ def train(args, views, folder):
         workers=len(views), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
     print("Parallel run:", folder.resolve())
     with ExitStack() as stack:
-        logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open("x", encoding="utf-8")) for i in range(1, len(views)+1)]
+        mode = "a" if getattr(args, "restarting", False) else "x"
+        logs = [stack.enter_context((folder/f"worker-{i:02d}.jsonl").open(mode, encoding="utf-8")) for i in range(1, len(views)+1)]
         group = ArenaGroup(views, logs)
         stack.callback(group.close)
         if hasattr(views[0], "job"):
-            group.policy = BuildPolicy(folder, args.resume, frozen=bool(experiment))
+            group.policy = BuildPolicy(folder, args.resume, frozen=bool(experiment) and not getattr(args, "learn_shop", False))
             for view in views:
                 view.job["policy"] = group.policy
-            group.speed_log = stack.enter_context((folder/"speed.jsonl").open("x", encoding="utf-8"))
+            group.speed_log = stack.enter_context((folder/"speed.jsonl").open(mode, encoding="utf-8"))
         if model is not None and size == source_size:
             if experiment:
                 model = algorithm.load(args.resume, env=group, device="cpu", tensorboard_log=tb,
@@ -318,8 +319,11 @@ def train(args, views, folder):
             else:
                 model.set_env(group)
         else:
-            fresh = algorithm("MlpPolicy", group, device="cpu", n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)], batch_size=30 if len(views)==3 else 50,
-                        learning_rate=0.0003, tensorboard_log=tb, verbose=1)
+            options = dict(experiment, seed=args.seed) if experiment else dict(
+                n_steps={1: 500, 2: 250, 3: 170, 4: 125}[len(views)],
+                batch_size=30 if len(views)==3 else 50, learning_rate=0.0003)
+            fresh = algorithm("MlpPolicy", group, device="cpu", tensorboard_log=tb, verbose=0 if experiment else 1,
+                              **options)
             model = migrate(model, fresh) if model is not None else fresh
         group.experiment = experiment
         group.rollout = model.n_steps * group.num_envs

@@ -1,6 +1,7 @@
 """Evaluate two frozen dashboard movement policies across four rotating arenas."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from ab_live import publish
 import hashlib
 import json
 from pathlib import Path
@@ -20,13 +21,13 @@ def records(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def evaluate(index, folder, count, speed, models, shop, stop):
+def evaluate(index, folder, count, speed, models, shops, stop, waves):
     from ppo import LiveEnv, Progress
     from weapon_math import ARMED
     progress = Progress(argparse.Namespace(watch=True, episodes=count, speed=speed))
     progress.features = ARMED
     progress.stop = stop
-    progress.job = job(index, speed, shop)
+    progress.job = job(index, speed, waves=waves)
     path = folder / f"runs-{index}.jsonl"
     completed = records(path)
     if len(completed) > count:
@@ -34,15 +35,19 @@ def evaluate(index, folder, count, speed, models, shop, stop):
     if len(completed) >= count:
         return
     try:
-        with (folder/f"waves-{index}.jsonl").open("a") as log, LiveEnv(progress, log) as env:
+        with publish(folder.parent, [progress]), (folder/f"waves-{index}.jsonl").open("a") as log, LiveEnv(progress, log) as env:
             env.address = ("127.0.0.1", 27860 + index)
             env.job = progress.job
             for n in range(len(completed), count):
+                if (folder.parent/"stop.request").exists():
+                    raise InterruptedError("Evaluation stopped.")
                 arm = assignment(index, n)
                 model = models[arm]
+                progress.job["policy"] = shops[arm]
+                progress.job["variant"] = arm
                 progress.checkpoint = model.num_timesteps
                 trial = dict(arm=arm, arena=index, run=n+1, waves=0, damage=0, earned=0, trees=0)
-                for wave in range(1, 6):
+                for wave in range(1, waves+1):
                     obs, info = env.reset()
                     if env.session.setup != SETUP or info["frame"]["wave"] != wave:
                         raise RuntimeError(f"Arena {index}: wrong wave or setup.")
@@ -69,6 +74,7 @@ def evaluate(index, folder, count, speed, models, shop, stop):
 
 
 def summary(root):
+    limit = json.loads((root/"experiment.json").read_text())["waves"]
     trials = [r for i in range(1, 5) for r in records(root/"eval"/f"runs-{i}.jsonl")]
     result = {}
     for arm in "AB":
@@ -77,7 +83,7 @@ def summary(root):
         if not runs:
             continue
         kl = [r["approx_kl"] for r in updates if r.get("approx_kl") is not None]
-        result[arm] = dict(runs=len(runs), wins=sum(r["waves"] == 5 for r in runs),
+        result[arm] = dict(runs=len(runs), wins=sum(r["waves"] == limit for r in runs),
                            median_approx_kl=median(kl), kl_samples=len(kl),
                            max_approx_kl=max(kl),
                            clip_fraction=mean(r["clip_fraction"] for r in updates),
@@ -87,17 +93,20 @@ def summary(root):
 
 
 def main():
-    import torch
-    from stable_baselines3 import PPO
-    from build_policy import BuildPolicy
-    from weapon_math import ARMED
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("--runs", type=int, default=20, help="Full attempts per variant, a multiple of four")
     args = parser.parse_args()
     if args.runs < 4 or args.runs % 4:
         parser.error("Choose a positive multiple of four.")
-    root = args.root
+    compare(args.root, args.runs)
+
+
+def compare(root, count):
+    import torch
+    from stable_baselines3 import PPO
+    from build_policy import BuildPolicy
+    from weapon_math import ARMED
     config = json.loads((root/"experiment.json").read_text())
     folder = root/"eval"
     folder.mkdir(exist_ok=True)
@@ -106,16 +115,21 @@ def main():
     for arm in "AB":
         path = root/arm/"latest.zip"
         model = PPO.load(path, device="cpu")
-        if model.num_timesteps != config["start"] + config["steps"] or model.observation_space.shape != (ARMED,):
+        if model.num_timesteps != config.get("starts", {}).get(arm, config["start"]) + config["steps"] or model.observation_space.shape != (ARMED,):
             raise ValueError(f"{arm}: wrong checkpoint or incomplete trial.")
         models[arm] = model
     source = Path(config["source"])
     if hashlib.sha256(source.with_suffix(".build.json").read_bytes()).hexdigest() != config["shop_sha256"]:
         raise ValueError("The reference build policy changed.")
-    shop = BuildPolicy(folder, source, frozen=True)
+    shops = {}
+    for arm in "AB":
+        checkpoint = root/arm/"latest.zip" if config.get("transfer") else source
+        if not checkpoint.with_suffix(".build.json").exists():
+            raise ValueError(f"{arm}: missing build policy.")
+        shops[arm] = BuildPolicy(folder, checkpoint, frozen=True)
     stop = threading.Event()
     with ThreadPoolExecutor(4) as pool:
-        tasks = [pool.submit(evaluate, i, folder, args.runs//2, config["speed"], models, shop, stop)
+        tasks = [pool.submit(evaluate, i, folder, count//2, config["speed"], models, shops, stop, config["waves"])
                  for i in range(1, 5)]
         try:
             for task in as_completed(tasks):
@@ -123,7 +137,7 @@ def main():
         finally:
             stop.set()
     result = summary(root)
-    if set(result) != {"A", "B"} or any(r["runs"] != args.runs for r in result.values()):
+    if set(result) != {"A", "B"} or any(r["runs"] != count for r in result.values()):
         raise RuntimeError("Incomplete comparison.")
     (root/"summary.json").write_text(json.dumps(result, indent=2))
     print(result)

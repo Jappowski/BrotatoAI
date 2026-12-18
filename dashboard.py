@@ -122,7 +122,7 @@ def unfinished(path):
                 return None
         setup = tuple(config["loadout"])
         workers, waves = int(config["workers"]), int(config["waves"])
-        if workers not in range(1, 5) or waves not in range(1, 6) or setup[2] not in range(6):
+        if workers not in range(1, 5) or waves not in range(1, 11) or setup[2] not in range(6):
             return None
         character, weapon = next((c, w) for c in LOADOUTS for w in LOADOUTS[c]
                                  if loadout(c, w, setup[2]) == setup)
@@ -203,7 +203,7 @@ class Dashboard:
         self.character.bind("<<ComboboxSelected>>", self.on_character)
         self.danger = self.combo(582, 93, [str(i) for i in range(6)])
         self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000"])
-        self.waves = self.combo(818, 54, ["1", "2", "3", "4", "5"])
+        self.waves = self.combo(818, 54, [str(n) for n in range(1, 11)])
         self.waves.current(2)
         self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
@@ -227,7 +227,7 @@ class Dashboard:
         self.preview = recent_records()
         self.metric = ttk.Combobox(root, values=list(METRICS), state="readonly")
         self.metric.current(0)
-        self.wave_filter = ttk.Combobox(root, values=["All", "1", "2", "3", "4", "5"], state="readonly")
+        self.wave_filter = ttk.Combobox(root, values=["All", *map(str, range(1, 11))], state="readonly")
         self.wave_filter.current(0)
         self.chart_key = None
         self.model = self.combo(432, 367, list(self.choices))
@@ -297,8 +297,11 @@ class Dashboard:
         results = json.loads(latest.read_text())
         config = json.loads((latest.parent / "experiment.json").read_text())
         label(24, 30, "Frozen evaluation", INK, 16)
-        label(610, 30, f"{config['start']:,} + {config['steps']:,} steps per variant", MUTED, 10, "e")
-        label(24, 65, "Well-Rounded   /   SMG   /   Danger 3   /   Five waves   /   Fixed shop", MUTED, 10)
+        limit = config["waves"]
+        transfer = config.get("transfer", False)
+        label(610, 30, f"+{config['steps']:,} steps per variant", MUTED, 10, "e")
+        shop = "Separate shops" if transfer else "Fixed shop"
+        label(24, 65, f"Well-Rounded   /   SMG   /   Danger 3   /   {limit} waves   /   {shop}", MUTED, 10)
         label(24, 107, "All attempts", MUTED)
         rows = [("Full clears", "wins"), ("Mean waves cleared", "waves"), ("Damage per run", "damage"),
                 ("Materials earned per run", "earned"), ("Trees per run", "trees"),
@@ -308,14 +311,15 @@ class Dashboard:
         colors = {"A": BLUE, "B": MINT}
         for arm, x in [("A", 432), ("B", 610)]:
             data = results[arm]
-            label(x, 107, "A   Original" if arm == "A" else "B   Lower rate", colors[arm], anchor="e")
+            names = ("A   Continued", "B   Fresh") if transfer else ("A   Original", "B   Lower rate")
+            label(x, 107, names[arm == "B"], colors[arm], anchor="e")
             for j, (_, key) in enumerate(rows):
                 value = f"{data[key]:.3f}" if j >= 5 else f"{data[key]:.2f}"
                 if key == "wins":
                     value = f"{data[key]} / {data['runs']}"
                 label(x, 142+29*j, value, colors[arm], anchor="e")
         label(24, 361, "Waves cleared by attempt", INK, 11)
-        label(610, 361, "0 to 5 waves", MUTED, 9, "e")
+        label(610, 361, f"0 to {limit} waves", MUTED, 9, "e")
         trials = [r for i in range(1, 5) for r in records(latest.parent / "eval" / f"runs-{i}.jsonl")]
         trials.sort(key=lambda r: (r["run"], r["arena"]))
         for arm in "AB":
@@ -323,7 +327,7 @@ class Dashboard:
             width = 585 / max(1, len(points))
             for j, waves in enumerate(points):
                 x = 24 + width * (j + (0.5 if arm == "B" else 0))
-                canvas.create_rectangle(x, 467-16*waves, x+width*0.42, 468, fill=colors[arm], outline="")
+                canvas.create_rectangle(x, 467-80*waves/limit, x+width*0.42, 468, fill=colors[arm], outline="")
         label(24, 495, "Independent games. The game random seed is not controlled.", MUTED, 10)
 
     def manual(self):
@@ -423,7 +427,7 @@ class Dashboard:
         body.tag_configure("heading", foreground=MINT, spacing1=10, spacing3=4)
 
         def refresh():
-            if i < len(self.views) and self.views[i].latest:
+            if i < len(self.views) and self.views[i] and self.views[i].latest:
                 view = self.views[i]
                 row = view.latest[1]
                 if row.get("stats"):
@@ -673,7 +677,121 @@ class Dashboard:
             self.label(x+w-15,line,str(v),INK,9,True,"e")
 
 
+class ExperimentMonitor(Dashboard):
+    """Attach to the running experiment without owning its game connections."""
+
+    def __init__(self, root, folder):
+        from ab_live import channel
+        self.root, self.folder = root, folder
+        self.config = json.loads((folder/"experiment.json").read_text())
+        self.streams = [channel(folder, i) for i in range(1, 5)]
+        self.views = [None] * 4
+        self.thread = True
+        self.pointer = None
+        self.tiles = {}
+        self.tempo = [self.config["speed"]]
+        self.ranges = tk.BooleanVar(value=True)
+        self.vectors = tk.BooleanVar(value=False)
+        root.title("BrotatoAI  /  Continued vs fresh")
+        root.geometry("1220x840")
+        root.minsize(1000, 700)
+        self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.canvas.bind("<Button-1>", self.inspect)
+        self.control = self.button("Stop and save", self.control_run, RED, INK)
+        self.control.place(relx=1, x=-24, y=16, width=138, height=32, anchor="ne")
+        for i, (name, variable) in enumerate([("Ranges", self.ranges), ("Vectors", self.vectors)]):
+            tk.Checkbutton(root, text=name, variable=variable, bg=BG, fg=INK, selectcolor=PANEL,
+                           activebackground=BG, activeforeground=INK).place(relx=1, x=-180-90*i, y=20, anchor="ne")
+        self.phase = ""
+        self.saved = {}
+        self.tick()
+
+    def control_run(self):
+        if self.phase == "Finished":
+            self.comparison()
+        elif self.phase == "Interrupted":
+            subprocess.Popen([sys.executable, "-B", "ab_train.py", "--resume", str(self.folder)],
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+            self.control.configure(state="disabled")
+        else:
+            (self.folder/"stop.request").touch()
+            self.control.configure(text="Stopping...", state="disabled")
+
+    def tick(self):
+        from ab_live import read, active
+        from types import SimpleNamespace
+        try:
+            phase = json.loads((self.folder/"status.json").read_text())["phase"]
+        except (ValueError, OSError):
+            phase = self.phase
+        if phase in ("Training", "Evaluating") and not active(self.folder):
+            phase = "Interrupted"
+        if phase != self.phase:
+            self.phase = phase
+            if phase == "Interrupted":
+                for arm in "AB":
+                    try:
+                        with zipfile.ZipFile(self.folder/arm/"latest.zip") as archive:
+                            self.saved[arm] = int(json.loads(archive.read("data"))["num_timesteps"])
+                    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+                        self.saved[arm] = self.config["starts"][arm]
+            text = {"Finished": "A/B results", "Interrupted": "Resume both"}.get(phase, "Stop and save")
+            self.control.configure(text=text, state="normal", bg=BLUE if phase in ("Finished","Interrupted") else RED)
+        self.thread = phase in ("Training", "Evaluating")
+        for i, stream in enumerate(self.streams):
+            state = read(stream)
+            if state:
+                state["job"]["policy"] = SimpleNamespace(updates=state["updates"])
+                self.views[i] = SimpleNamespace(**state)
+        c = self.canvas
+        w, h = c.winfo_width(), c.winfo_height()
+        c.delete("all")
+        self.label(24, 31, "BrotatoAI    /    A vs B", INK, 16, True)
+        self.label(290, 31, phase.upper(), GOLD, 11, True)
+        if w >= 990:
+            for j, (arm, name) in enumerate([("A", "Continued"), ("B", "Fresh")]):
+                x = 24 + j * (w-36)/2
+                width = (w-60)/2
+                v = self.views[2*j]
+                target = self.config["steps"]
+                done = max(0, v.offset + v.total - self.config["starts"][arm]) if v else 0
+                if phase == "Interrupted":
+                    done = self.saved[arm] - self.config["starts"][arm]
+                caption = f"{done:,} / {target:,} added"
+                if phase in ("Evaluating", "Finished"):
+                    done = target
+                    caption = f"{self.config['starts'][arm]+target:,} steps"
+                self.label(x, 75, f"{arm}    {name}", BLUE if not j else MINT, 13, True)
+                self.label(x+width, 75, caption, INK, 11, True, "e")
+                c.create_rectangle(x,96,x+width,101,fill=GRID,outline="")
+                c.create_rectangle(x,96,x+width*min(1,done/target),101,fill=BLUE if not j else MINT,outline="")
+            for cell, (x, y, cw, ch) in enumerate(cells(4,w-48,h-166)):
+                i = (0,2,1,3)[cell]
+                self.tiles[i] = (x+24,y+116,cw,ch)
+                v = self.views[i]
+                if v and not self.thread:
+                    v.status = phase
+                elif v and v.job.get("variant"):
+                    v.status = "Evaluating " + v.job["variant"]
+                self.tile(i,*self.tiles[i])
+            note = "Click an arena for build details. Closing this monitor leaves the experiment running."
+            if phase == "Interrupted":
+                note = "Interrupted. Resume restores both checkpoints. See error.log in the experiment directory."
+            elif phase == "Evaluating":
+                note = "Frozen evaluation. A and B alternate on every arena. Check the label on each tile."
+            elif phase == "Finished":
+                note = "Both trials are complete. Open A/B results to compare them."
+            self.label(24,h-23,note,MUTED,10)
+        self.root.after(200, self.tick)
+
+
 if __name__ == "__main__":
     root = tk.Tk()
-    Dashboard(root)
+    latest = next(iter(sorted(Path("runs/ab").glob("*/status.json"), reverse=True)), None)
+    if (latest and json.loads((latest.parent/"experiment.json").read_text()).get("transfer")
+            and json.loads(latest.read_text())["phase"] in ("Training", "Evaluating", "Interrupted")):
+        ExperimentMonitor(root, latest.parent)
+    else:
+        Dashboard(root)
     root.mainloop()

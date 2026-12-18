@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import importlib.util
 import zipfile
 import tempfile
 import unittest
@@ -11,6 +12,78 @@ from build_policy import BuildPolicy
 
 
 class ComparisonTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("stable_baselines3"), "Optional PPO dependencies")
+    def test_transfer_plans_independent_checkpoints(self):
+        from ab_train import settings, plan
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def save(path, steps):
+                path.parent.mkdir(exist_ok=True)
+                with zipfile.ZipFile(path, "w") as archive:
+                    archive.writestr("data", json.dumps(dict(observation_space={"_shape": [511]}, num_timesteps=steps)))
+                path.with_suffix(".build.json").write_text("{}")
+            source = root/"source.zip"
+            save(source, 225000)
+            config = settings(source, 250000, 3, 42, transfer=True)
+            self.assertEqual(config["waves"], 10)
+            self.assertEqual(config["settings"]["A"], CONFIGS["B"])
+            self.assertEqual(config["settings"]["B"], CONFIGS["B"])
+            self.assertEqual(plan(root, "A", config), (source, 250000))
+            self.assertEqual(plan(root, "B", config), (None, 250000))
+            save(root/"A/latest.zip", 475000)
+            save(root/"B/latest.zip", 123456)
+            self.assertEqual(plan(root, "A", config)[1], 0)
+            self.assertEqual(plan(root, "B", config)[1], 126544)
+
+    @unittest.skipUnless(importlib.util.find_spec("stable_baselines3"), "Optional PPO dependencies")
+    def test_evaluation_switches_both_policies_after_wave_ten(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import Mock, MagicMock
+        from ab_eval import evaluate, records
+        from ab_train import SETUP
+        models = {arm: Mock(num_timesteps=steps) for arm, steps in [("A", 475000), ("B", 250000)]}
+        shops = dict(A=object(), B=object())
+        env = MagicMock()
+        env.__enter__.return_value = env
+        env.session.setup = SETUP
+        env.reset.side_effect = [(None, dict(frame=dict(wave=i, gold=0))) for i in list(range(1, 11))*2]
+        env.step.return_value = (None, 1, True, False, dict(outcome="cleared",
+                                 frame=dict(gold=10, damage_taken=1, trees_destroyed=1)))
+        seen = []
+        def predict(obs, deterministic):
+            self.assertTrue(deterministic)
+            seen.append(env.job["policy"])
+            return [0, 0], None
+        for model in models.values():
+            model.predict.side_effect = predict
+        with tempfile.TemporaryDirectory() as tmp, patch("ppo.LiveEnv", return_value=env), \
+                patch("ab_eval.publish", return_value=MagicMock()):
+            evaluate(1, Path(tmp), 2, 3, models, shops, threading.Event(), 10)
+            self.assertEqual(seen, [shops["A"]]*10 + [shops["B"]]*10)
+            self.assertEqual([r["waves"] for r in records(Path(tmp)/"runs-1.jsonl")], [10, 10])
+
+    def test_ten_wave_summary(self):
+        from ab_eval import summary
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"experiment.json").write_text('{"waves": 10}')
+            (root/"A").mkdir()
+            (root/"A/updates.jsonl").write_text('{"approx_kl": 0.02, "clip_fraction": 0.2, "epochs": 4}')
+            (root/"eval").mkdir()
+            rows = [dict(arm="A", waves=n, earned=23, trees=1, damage=3) for n in (5, 9, 10, 10)]
+            (root/"eval/runs-1.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            self.assertEqual(summary(root)["A"]["wins"], 2)
+
+    def test_live_snapshot_excludes_keys_and_sets(self):
+        from ab_live import snapshot
+        from types import SimpleNamespace
+        view = SimpleNamespace(job={"key": "private-key"}, latest=(1, {"wave": 10, "toggled": set()}),
+                               status="Playing", score=3, motion={}, episodes=4, steps=10, offset=0, action=(0, 0))
+        data = snapshot(view)
+        self.assertNotIn(b"private-key", data)
+        self.assertEqual(json.loads(data)["latest"][1], {"wave": 10})
+
     def test_equal_arenas(self):
         for run in range(10):
             labels = [assignment(i, run) for i in range(1, 5)]
