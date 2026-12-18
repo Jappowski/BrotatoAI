@@ -15,7 +15,8 @@ from tkinter import ttk
 
 from clients import launch_dashboard
 from weapon_math import dps, measured
-from threats import AWARE, DIRECTIONS, predict
+from threats import DIRECTIONS, predict
+from weapon_effects import ENHANCED, MAX_WAVES
 from progress_chart import models, recent_records, series, METRICS, moving_average, FRESH
 from visualizer import BG, PANEL, GRID, INK, MUTED, MINT, BLUE, RED, GOLD, LAYERS, projection, Monitor
 
@@ -79,6 +80,19 @@ def weapon_lines(w):
     kind = "Ranged" if w["ranged"] else "Melee"
     yield f"{w['id']}  /  {kind}  /  Tier {w['tier']+1}"
     yield "  " + ", ".join(tag.removeprefix("set_").title() for tag in w["sets"])
+    for effect in w.get("specials", ()):
+        name = (effect.get("key") or effect["kind"]).removeprefix("effect_").replace("_", " ").title()
+        burn = effect.get("burn")
+        if burn:
+            yield (f"  {name}   {burn['chance']:.0%} chance   damage {burn['damage']:g}   "
+                   f"duration {burn['duration']:g}   spread {burn['spread']:g}")
+            for stat, scale in burn["scaling"].items():
+                yield f"    {stat.removeprefix('stat_').replace('_', ' ').title()} scaling {scale:.0%}"
+        else:
+            params = "   ".join(f"{k} {v}" for k,v in effect.items() if k not in ("kind","key"))
+            yield f"  {name}   {params}"
+    if now.get("is_healing"):
+        yield "  Healing attack"
     observed = measured(w)
     yield f"  Direct DPS estimate {dps(now):.1f}" + (f"   Wave DPS {observed:.1f}" if observed is not None else "")
     if now.get("reload_every", -1) > 0:
@@ -162,7 +176,7 @@ def unfinished(path):
                 return None
         setup = tuple(config["loadout"])
         workers, waves = int(config["workers"]), int(config["waves"])
-        if workers not in range(1, 5) or waves not in range(1, 11) or setup[2] not in range(6):
+        if workers not in range(1, 5) or waves not in range(1, MAX_WAVES+1) or setup[2] not in range(6):
             return None
         character, weapon = next((c, w) for c in LOADOUTS for w in LOADOUTS[c]
                                  if loadout(c, w, setup[2]) == setup)
@@ -243,8 +257,8 @@ class Dashboard:
         self.weapon = self.combo(370, 196, (*LOADOUTS["Well-Rounded"], *STARTERS))
         self.character.bind("<<ComboboxSelected>>", self.on_character)
         self.danger = self.combo(582, 93, [str(i) for i in range(6)])
-        self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000"])
-        self.waves = self.combo(818, 54, [str(n) for n in range(1, 11)])
+        self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000", "500,000"])
+        self.waves = self.combo(818, 54, [str(n) for n in range(1, MAX_WAVES+1)])
         self.waves.current(2)
         self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
@@ -272,7 +286,7 @@ class Dashboard:
         self.preview = recent_records()
         self.metric = ttk.Combobox(root, values=list(METRICS), state="readonly")
         self.metric.current(0)
-        self.wave_filter = ttk.Combobox(root, values=["All", *map(str, range(1, 11))], state="readonly")
+        self.wave_filter = ttk.Combobox(root, values=["All", *map(str, range(1, MAX_WAVES+1))], state="readonly")
         self.wave_filter.current(0)
         self.chart_key = None
         self.model = self.combo(432, 367, list(self.choices))
@@ -292,7 +306,7 @@ class Dashboard:
                 self.model_changed()
                 self.weapon.set("AI")
                 self.danger.set("3")
-                self.waves.set("10")
+                self.waves.set(str(MAX_WAVES))
         self.tick()
 
     def button(self, text, action, color, fg):
@@ -328,8 +342,8 @@ class Dashboard:
             self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
             self.note.set(f"Incomplete session  /  {r.saved:,} of {r.target:,} saved. Resume restores settings and runs {r.target-r.saved:,} remaining steps.")
             return
-        if path and str(AWARE)+" inputs" not in self.model.get() and not self.model.get().startswith("B Adaptive"):
-            self.note.set(f"Continue with {AWARE} inputs. New connections start at zero. The source checkpoint stays intact.")
+        if path and str(ENHANCED)+" inputs" not in self.model.get():
+            self.note.set(f"Continue with {ENHANCED} inputs. New connections start at zero. The source checkpoint stays intact.")
         else:
             self.note.set("New policy, random weights." if self.model.get() == FRESH else "Continue with saved weights and optimizer.")
 
@@ -818,7 +832,8 @@ class Dashboard:
         first = ("Waves completed", p.episodes if p else "-")
         if evaluating:
             first = ("Runs saved", f"{completed} / {limit}")
-        metrics = [first,
+        seconds = d.get("time_left")
+        metrics = [first, ("Time left", f"{seconds:.1f} s" if seconds is not None else "-"),
                    ("HP",f"{player.get('hp','-')} / {player.get('max_hp','-')}"),
                    ("Kills / gold",f"{d.get('kills',0)} / {d.get('wallet',d.get('gold',0))}"),
                    ("Reward",f"{p.score:+.2f}" if p else "-"),

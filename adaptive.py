@@ -4,6 +4,7 @@ import itertools
 import math
 import random
 
+from weapon_effects import FIELDS, shop_inputs, utility as effect_utility
 from weapon_math import adjusted, dps, synergy_change
 
 ACTIONS = ("buy", "replace", "sell", "combine", "upgrade", "take", "discard", "reroll", "go", "lock", "unlock")
@@ -54,6 +55,9 @@ def simulate(state, plan):
     utility = sum(v*(1+need.get(k, 0)) for k, v in zip(
         ("offense", "defense", "sustain", "economy", "mobility"),
         (offense, defense, sustain, economy, mobility)))
+    if state.get("effect_aware"):
+        utility += (sum(effect_utility(w, after) for w in gear)
+                    - sum(effect_utility(w, stats) for w in state["loadout"]))
     return math.tanh(utility), math.tanh(defense)
 
 
@@ -101,7 +105,7 @@ def vector(s, o):
         math.tanh(sum(dps(w["current"]) for w in s["loadout"])/100),
         math.tanh((o.get("forecast") or {}).get("reach", 0)/200),
         math.tanh(sum(w["current"]["piercing"] for w in s["loadout"])/6),
-        *[s["needs"].get(k, 0) for k in ("defense","offense","sustain","economy","mobility")]]
+        *[s["needs"].get(k, 0) for k in ("defense","offense","sustain","economy","mobility")]] + shop_inputs(s, o)
 
 
 class ValueNet:
@@ -109,8 +113,17 @@ class ValueNet:
     def __init__(self, data=None):
         import numpy as np
         self.np = np
-        self.w, self.v = ([np.asarray(x, dtype=float) for x in data] if data else
-                          (np.random.default_rng(42).normal(0, .18, (16, len(ACTIONS)+19)), np.zeros(16)))
+        old_width = len(ACTIONS)+19
+        width = old_width + 2*len(FIELDS)
+        if data:
+            self.w, self.v = [np.asarray(x, dtype=float) for x in data]
+            if self.w.shape == (16, old_width):
+                self.w = np.pad(self.w, ((0, 0), (0, width-old_width)))
+            if self.w.shape != (16, width) or self.v.shape != (16,):
+                raise ValueError("Incompatible shop network.")
+        else:
+            self.w = np.random.default_rng(42).normal(0, .18, (16, width))
+            self.v = np.zeros(16)
 
     def save(self):
         return [self.w.tolist(), self.v.tolist()]
@@ -164,7 +177,7 @@ class RunLearner:
         self.pending = {}
         self.returns = {}
 
-    def starter(self, character, danger, gear, stats, mode, frozen):
+    def starter(self, character, danger, gear, stats, mode, frozen, effect_aware=True):
         if mode == "Random":
             return random.choice(gear)["id"]
         def score(w):
@@ -174,6 +187,8 @@ class RunLearner:
             synergy = sum(scale*(stats.get(stat) or 0) for stat, scale in current["scaling"].items())
             prior = .15*math.tanh(dps(current)/20)+.1*math.tanh(synergy/5)+.05*math.tanh(current["range"]/500)
             prior += .03*math.tanh((current["piercing"]+current["bounce"]+len(w.get("effects", {})))/3)
+            if effect_aware:
+                prior += effect_utility(w, stats)
             return mean + prior/(1+n) + (0 if frozen else .45/math.sqrt(1+n))
         if not frozen and random.random() < .18:
             return random.choice(gear)["id"]

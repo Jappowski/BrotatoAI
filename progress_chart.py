@@ -6,8 +6,9 @@ from statistics import mean
 
 from weapon_math import ARMED
 from threats import AWARE
+from weapon_effects import ENHANCED
 
-FRESH = f"From scratch  /  {AWARE} inputs"
+FRESH = f"From scratch  /  {ENHANCED} inputs"
 
 
 def models(root=Path("runs")):
@@ -25,7 +26,7 @@ def models(root=Path("runs")):
                     meta = json.loads(archive.read("data"))
                 size = int(meta["observation_space"]["_shape"][0])
                 count = int(meta["num_timesteps"])
-                if size not in (167, 391, ARMED, AWARE):
+                if size not in (167, 391, ARMED, AWARE, ENHANCED):
                     continue
                 stamp = path.parent.name
                 kind = path.stem if path.stem in ("latest", "best") else "snapshot"

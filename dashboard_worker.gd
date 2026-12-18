@@ -166,6 +166,34 @@ func weapon_values(s, base = false):
             result[field] = s.get(field)
     return result
 
+func burn_info(burn):
+    var result = {"chance":burn.chance, "damage":burn.damage, "duration":burn.duration, "spread":burn.spread, "scaling":{}}
+    var names = get_node("/root/Keys").hash_to_string
+    for pair in burn.scaling_stats:
+        var key = names.get(pair[0], str(pair[0]))
+        result.scaling[key] = result.scaling.get(key, 0) + pair[1]
+    return result
+
+func weapon_specials(w, effective):
+    var rows = []
+    var has_burn = false
+    for effect in w.effects:
+        var script = effect.get_script()
+        var name = script.resource_path.get_file().get_basename() if script != null else "effect"
+        var record = {"kind":name, "key":effect.key, "value":effect.value}
+        for field in ["chance", "scale", "stat", "stat_nb", "value2", "duration_secs", "spawn_cooldown", "interval"]:
+            var value = effect.get(field)
+            if typeof(value) in [TYPE_INT, TYPE_REAL, TYPE_STRING]:
+                record[field] = value
+        var burn = effect.get("burning_data")
+        if burn != null:
+            record.burn = burn_info(burn)
+            has_burn = true
+        rows.append(record)
+    if not has_burn and effective.burning_data != null and effective.burning_data.damage > 0:
+        rows.append({"kind":"burning_effect", "key":"effect_burning", "value":0, "burn":burn_info(effective.burning_data)})
+    return rows
+
 func weapon_info(w, live = null):
     var ranged = w.stats.get("nb_projectiles") != null
     var effective = live
@@ -181,6 +209,9 @@ func weapon_info(w, live = null):
             effective = service.init_melee_stats(w.stats, 0, args)
     var result = {"id":w.my_id, "tier":w.tier, "ranged":ranged, "live":live != null,
         "base":weapon_values(w.stats, true), "current":weapon_values(effective), "sets":[]}
+    result.specials = weapon_specials(w, effective)
+    result.current.is_healing = effective.is_healing
+    result.current.speed_modifier = effective.speed_percent_modifier
     for tag in w.sets:
         result.sets.append(tag.my_id)
     return result

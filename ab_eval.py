@@ -50,9 +50,8 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
                 model = models[arm]
                 progress.job["policy"] = shops[arm]
                 if adaptive:
-                    from threats import AWARE
                     progress.job["starter_mode"] = "AI" if arm == "B" else "Fixed"
-                    progress.features = env.size = AWARE if arm == "B" else ARMED
+                    progress.features = env.size = model.observation_space.shape[0]
                 progress.job.update(variant=arm, run=n+1, runs=count, recent=(), shop=())
                 progress.checkpoint = model.num_timesteps
                 trial = dict(arm=arm, arena=index, run=n+1, waves=0, damage=0, earned=0, trees=0)
@@ -124,6 +123,7 @@ def compare(root, count):
     from build_policy import BuildPolicy
     from weapon_math import ARMED
     from threats import AWARE
+    from weapon_effects import ENHANCED
     config = json.loads((root/"experiment.json").read_text())
     folder = root/"eval"
     folder.mkdir(exist_ok=True)
@@ -133,7 +133,9 @@ def compare(root, count):
         path = root/arm/"latest.zip"
         model = PPO.load(path, device="cpu")
         steps = 0 if config.get("adaptive") and arm == "A" else config["steps"]
-        size = AWARE if config.get("adaptive") and arm == "B" else ARMED
+        size = ARMED
+        if config.get("adaptive"):
+            size = config.get("candidate_width", AWARE) if arm == "B" else config.get("source_width", ARMED)
         if model.num_timesteps != config.get("starts", {}).get(arm, config["start"]) + steps or model.observation_space.shape != (size,):
             raise ValueError(f"{arm}: wrong checkpoint or incomplete trial.")
         models[arm] = model
@@ -145,7 +147,9 @@ def compare(root, count):
         checkpoint = root/arm/"latest.zip" if config.get("transfer") else source
         if not checkpoint.with_suffix(".build.json").exists():
             raise ValueError(f"{arm}: missing build policy.")
-        shops[arm] = BuildPolicy(folder, checkpoint, frozen=True, adaptive=models[arm].observation_space.shape == (AWARE,))
+        size = models[arm].observation_space.shape[0]
+        shops[arm] = BuildPolicy(folder, checkpoint, frozen=True, adaptive=size in (AWARE, ENHANCED),
+                                 effect_aware=size == ENHANCED)
     stop = threading.Event()
     with ThreadPoolExecutor(4) as pool:
         tasks = [pool.submit(evaluate, i, folder, count//2, config["speed"], models, shops, stop, config["waves"])

@@ -106,9 +106,10 @@ def prior(state, offer):
 
 
 class BuildPolicy:
-    def __init__(self, folder, resume=None, frozen=False, adaptive=False):
+    def __init__(self, folder, resume=None, frozen=False, adaptive=False, effect_aware=True):
         self.frozen = frozen
         self.lock = threading.Lock()
+        self.effect_aware = effect_aware
         self.adaptive = None
         data = {}
         self.log = folder / "choices.jsonl"
@@ -130,7 +131,7 @@ class BuildPolicy:
 
     def starter(self, character, danger, gear, stats, mode):
         with self.lock:
-            return self.adaptive.starter(character, danger, gear, stats, mode, self.frozen)
+            return self.adaptive.starter(character, danger, gear, stats, mode, self.frozen, self.effect_aware)
 
     def wave_result(self, worker, decisions, record, outcome, limit):
         if self.frozen:
@@ -179,7 +180,7 @@ class BuildPolicy:
         state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
         if self.adaptive:
             from adaptive import evaluate, rank
-            state.update(needs=row.get("needs", {}), previous_price=row.get("previous_price"))
+            state.update(effect_aware=self.effect_aware, needs=row.get("needs", {}), previous_price=row.get("previous_price"))
             evaluate(state)
         with self.lock:
             scores = [prior(state, o) + self.predict(features(state, o)) if o.get("available", True) else None

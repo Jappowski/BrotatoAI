@@ -14,7 +14,7 @@ from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import DummyVecEnv
 import torch
 
-from brotato_env import RICH, LEGACY, ARMED, AWARE
+from brotato_env import RICH, LEGACY, ARMED, AWARE, ENHANCED
 from arena_ppo import ArenaPPO
 from build_policy import BuildPolicy
 from training import outcome, reward
@@ -277,8 +277,8 @@ def train(args, views, folder):
     model = algorithm.load(args.resume, device="cpu", tensorboard_log=tb) if args.resume else None
     source_size = model.observation_space.shape[0] if model else RICH
     adaptive = algorithm is ArenaPPO and getattr(args, "adaptive", not experiment)
-    size = AWARE if adaptive else ARMED if algorithm is ArenaPPO else source_size
-    if source_size not in (LEGACY, RICH, ARMED, AWARE):
+    size = getattr(args, "input_size", ENHANCED) if adaptive else ARMED if algorithm is ArenaPPO else source_size
+    if source_size not in (LEGACY, RICH, ARMED, AWARE, ENHANCED):
         raise ValueError("Unsupported model inputs.")
     offset = model.num_timesteps if model else 0
     for p in views:
@@ -298,7 +298,8 @@ def train(args, views, folder):
         group = ArenaGroup(views, logs)
         stack.callback(group.close)
         if hasattr(views[0], "job"):
-            group.policy = BuildPolicy(folder, args.resume, adaptive=adaptive, frozen=bool(experiment) and not getattr(args, "learn_shop", False))
+            group.policy = BuildPolicy(folder, args.resume, adaptive=adaptive, effect_aware=size == ENHANCED,
+                                       frozen=bool(experiment) and not getattr(args, "learn_shop", False))
             for view in views:
                 view.job["policy"] = group.policy
                 if adaptive and getattr(args, "starter", "Fixed") != "Fixed":

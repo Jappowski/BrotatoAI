@@ -4,6 +4,7 @@ from functools import lru_cache
 import gymnasium as gym
 import numpy as np
 from control import connect
+from weapon_effects import ENHANCED, inputs as effect_inputs
 from threats import AWARE, inputs as threat_inputs
 from training import Episodes
 from weapon_math import ARMED, inputs as weapon_inputs
@@ -43,7 +44,7 @@ def observe(frame, size=LEGACY, previous=(0, 0)):
         for u in nearest:
             values.extend([1, (u["x"]-x)/1000, (u["y"]-y)/1000, u.get("vx", 0)/1000, u.get("vy", 0)/1000])
         values.extend([0] * (5*(count-len(nearest))))
-    if size in (RICH, ARMED, AWARE):
+    if size in (RICH, ARMED, AWARE, ENHANCED):
         for foe in foes:
             values.extend(type_code(foe.get("kind")))
             values.append(health(foe))
@@ -53,10 +54,12 @@ def observe(frame, size=LEGACY, previous=(0, 0)):
             values.extend([1, (tree["x"]-x)/1000, (tree["y"]-y)/1000, health(tree)])
         values.extend([0] * (4 * (4-len(trees))))
         values.extend([p.get("vx", 0)/1000, p.get("vy", 0)/1000, *previous])
-    if size in (ARMED, AWARE):
+    if size in (ARMED, AWARE, ENHANCED):
         values.extend(weapon_inputs(frame.get("loadout", [])))
-    if size == AWARE:
+    if size in (AWARE, ENHANCED):
         values.extend(threat_inputs(frame))
+    if size == ENHANCED:
+        values.extend(effect_inputs(frame))
     return np.clip(np.asarray(values, dtype=np.float32), -1, 1)
 
 

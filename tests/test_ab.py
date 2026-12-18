@@ -26,6 +26,14 @@ class ComparisonTests(unittest.TestCase):
             save(source, 225000)
             config = settings(source, 250000, 3, 42, transfer=True)
             self.assertEqual(config["waves"], 10)
+            from threats import AWARE
+            from weapon_effects import ENHANCED
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr("data", json.dumps(dict(observation_space={"_shape": [AWARE]}, num_timesteps=225000)))
+            adaptive = settings(source, 10000, 3, 42, transfer=True, adaptive=True)
+            self.assertEqual((adaptive["source_width"], adaptive["candidate_width"]), (AWARE, ENHANCED))
+            self.assertEqual(adaptive["starts"], dict(A=225000, B=225000))
+            save(source, 225000)
             self.assertEqual(config["settings"]["A"], CONFIGS["B"])
             self.assertEqual(config["settings"]["B"], CONFIGS["B"])
             self.assertEqual(plan(root, "A", config), (source, 250000))

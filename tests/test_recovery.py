@@ -27,8 +27,10 @@ class DashboardRecoveryTests(unittest.TestCase):
             self.assertEqual((result.speed, result.character, result.weapon), (3, "Well-Rounded", "SMG"))
             self.assertEqual(result.target - result.saved, 5695)
             config["starter"] = "AI"
+            config["waves"] = 20
             (directory / "session.json").write_text(json.dumps(config))
             self.assertEqual(unfinished(path).weapon, "AI")
+            self.assertEqual(unfinished(path).waves, 20)
             config["goal"] = 209305
             (directory / "session.json").write_text(json.dumps(config))
             self.assertIsNone(unfinished(path))

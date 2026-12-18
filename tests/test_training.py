@@ -43,6 +43,23 @@ class EpisodeTests(unittest.TestCase):
         self.assertEqual(session.reset()["wave"], 1)
         game.client.sendall.assert_called_with(b"RESET|2|50\n")
 
+    def test_wave_twenty_is_last(self):
+        game = Mock()
+        policy = Mock()
+        policy.choose.side_effect = lambda row: dict(row, index=0)
+        shop = sample(wave=None, wave_ended=True, control_ready=False, seq=3,
+                      offers=[dict(id="go", action="go")])
+        last = sample(arena_id=2, wave=20, seq=4, picked_seq=3, gold=0)
+        game.states.return_value = iter([shop, last, sample(arena_id=3)])
+        session = Episodes(game, job=dict(waves=20, policy=policy))
+        session.frame = sample(wave=19, wave_ended=True)
+        self.assertEqual(session.reset(), last)
+        self.assertEqual(policy.choose.call_args.args[0]["remaining"], 1)
+        session.frame = dict(last, wave_ended=True, run_won=True)
+        self.assertEqual(session.reset()["wave"], 1)
+        game.client.sendall.assert_called_with(b"RESET|2|50\n")
+        policy.choose.assert_called_once()
+
     def test_wrong_wave(self):
         game = Mock()
         game.states.return_value = iter([sample(wave=2)])

@@ -26,18 +26,23 @@ def job(index, speed, policy=None, waves=5):
     return task
 
 
-def settings(source, steps, speed, seed, transfer=False):
+def settings(source, steps, speed, seed, transfer=False, adaptive=False):
     from ppo import checkpoint_steps
     import zipfile
     from weapon_math import ARMED
+    from threats import AWARE
+    from weapon_effects import ENHANCED
     with zipfile.ZipFile(source) as archive:
-        if json.loads(archive.read("data"))["observation_space"]["_shape"] != [ARMED]:
-            raise ValueError(f"Choose a {ARMED}-input dashboard checkpoint.")
+        shape = json.loads(archive.read("data"))["observation_space"]["_shape"]
+        allowed = (ARMED, AWARE, ENHANCED) if adaptive else (ARMED,)
+        if len(shape) != 1 or shape[0] not in allowed:
+            raise ValueError(f"Choose a dashboard checkpoint with one of these input widths: {allowed}")
     if steps < 1000 or steps % 1000 or not 1 <= speed <= 10:
         raise ValueError("Choose a positive multiple of 1000 steps and speed from 1 to 10.")
     start = checkpoint_steps(source)
     shop = source.with_suffix(".build.json")
-    return dict(source=str(source.resolve()), start=start, starts=dict(A=start, B=0 if transfer else start),
+    return dict(source=str(source.resolve()), start=start, starts=dict(A=start, B=0 if transfer and not adaptive else start),
+                adaptive=adaptive, source_width=shape[0], candidate_width=ENHANCED if adaptive else ARMED,
                 sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
                 shop_sha256=hashlib.sha256(shop.read_bytes()).hexdigest(),
                 settings={arm: CONFIGS["B" if transfer else arm] for arm in CONFIGS},
@@ -63,6 +68,7 @@ def plan(root, arm, config):
 
 def trial(arm, root, config, stop):
     from parallel import train, make_views, checkpoint_steps
+    from threats import AWARE
     folder = root / arm
     try:
         source, steps = plan(root, arm, config)
@@ -76,7 +82,7 @@ def trial(arm, root, config, stop):
         args = argparse.Namespace(resume=source, speed=config["speed"], workers=2, setup=SETUP,
                                   waves=config["waves"], steps=steps, seed=config["seed"],
                                   experiment=config["settings"][arm], learn_shop=config["transfer"],
-                                  adaptive=bool(config.get("adaptive")),
+                                  adaptive=bool(config.get("adaptive")), input_size=config.get("candidate_width", AWARE),
                                   starter="AI" if config.get("adaptive") else "Fixed",
                                   restarting=folder.exists(), watch=None)
         views = make_views(args)
@@ -150,6 +156,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--transfer", action="store_true", help="A continues, B starts fresh, both learn shopping")
     parser.add_argument("--adaptive", action="store_true", help="Compare the frozen source against adaptive continuation")
+    parser.add_argument("--waves", type=int, choices=range(1, 21), help="Last wave of each attempt")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--runs", type=int, help="Automatic frozen evaluation attempts per variant")
     args = parser.parse_args()
@@ -160,9 +167,9 @@ def main():
         steps = args.steps if args.steps is not None else (250000 if args.transfer else 10000)
         if args.adaptive and args.transfer:
             parser.error("Choose either --adaptive or --transfer.")
-        config = settings(args.source, steps, args.speed, args.seed, args.transfer or args.adaptive)
-        if args.adaptive:
-            config.update(adaptive=True, starts=dict(A=config["start"], B=config["start"]))
+        config = settings(args.source, steps, args.speed, args.seed, args.transfer or args.adaptive, args.adaptive)
+        if args.waves is not None:
+            config["waves"] = args.waves
         config["runs"] = args.runs if args.runs is not None else (20 if args.transfer else 0)
         if config["runs"] < 0 or config["runs"] % 4:
             parser.error("Choose zero or a multiple of four evaluation attempts per variant.")
