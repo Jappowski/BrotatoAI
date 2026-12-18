@@ -703,9 +703,104 @@ class ExperimentMonitor(Dashboard):
         for i, (name, variable) in enumerate([("Ranges", self.ranges), ("Vectors", self.vectors)]):
             tk.Checkbutton(root, text=name, variable=variable, bg=BG, fg=INK, selectcolor=PANEL,
                            activebackground=BG, activeforeground=INK).place(relx=1, x=-180-90*i, y=20, anchor="ne")
+        from ab_progress import History, PPO_METRICS
+        self.history = History(folder, self.config["waves"])
+        self.metric = ttk.Combobox(root, values=[*METRICS, *PPO_METRICS], state="readonly")
+        self.metric.current(0)
+        self.wave_filter = ttk.Combobox(root, values=["All", *map(str, range(1, self.config["waves"]+1))],
+                                       state="readonly")
+        self.wave_filter.current(0)
+        self.last_poll = 0
+        self.selection = None
+        self.started = 0
         self.phase = ""
         self.saved = {}
         self.tick()
+
+    def comparison_panel(self, x, y, w, h):
+        from ab_progress import PPO_METRICS
+        c = self.canvas
+        metric = self.metric.get()
+        update_metric = metric in PPO_METRICS
+        self.wave_filter.configure(state="disabled" if update_metric else "readonly")
+        wave = self.wave_filter.get()
+        now = time.monotonic()
+        if self.selection != (metric, wave) or now - self.last_poll >= 1:
+            self.selection = (metric, wave)
+            self.last_poll = now
+            self.history.refresh(metric, wave)
+        stats = self.history.stats
+        c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
+        left, right = x+14, x+w-14
+        self.label(left, y+21, "TRAINING", INK, 11, True)
+        self.label(right, y+21, "10-update mean" if update_metric else "10-wave mean", MUTED, 9, anchor="e")
+        self.metric.place(x=left, y=y+42, width=w-135, height=28)
+        self.label(right-61, y+56, "Wave", MUTED, 9, anchor="e")
+        self.wave_filter.place(x=right-55, y=y+42, width=55, height=28)
+        colors = {"A": BLUE, "B": MINT}
+        def fmt(value, decimals=1, suffix=""):
+            return "-" if value is None else f"{value:.{decimals}f}{suffix}"
+        decimals = 4 if metric == "Approx. KL" else 1
+        points = [v for arm in "AB" for v in stats[arm]["points"]]
+        for j, arm in enumerate("AB"):
+            line = stats[arm]["points"]
+            value = fmt(line[-1] if line else None, decimals)
+            self.label(left+j*(w-28)/2, y+95, f"{arm}   {value}", colors[arm], 13, True)
+        top, bottom = y+120, y+h-286
+        c.create_rectangle(left, top, right, bottom, fill=BG, outline=GRID)
+        if points:
+            span = max(points)-min(points)
+            pad = max(span*0.1, 0.0001 if update_metric else 0.1)
+            lo, hi = min(points)-pad, max(points)+pad
+            if metric.endswith("%"):
+                lo, hi = 0, 100
+            elif metric != "Reward":
+                lo = max(0, lo)
+            start, end = left+54, right-8
+            for i in range(3):
+                yy = top+12+(bottom-top-24)*i/2
+                self.label(left+5, yy, fmt(hi-(hi-lo)*i/2, decimals), MUTED, 8)
+                c.create_line(start, yy, end, yy, fill=GRID)
+            width = max(len(v["points"]) for v in stats.values())
+            for arm in "AB":
+                line = stats[arm]["points"]
+                if not line:
+                    continue
+                coords = []
+                for i, value in enumerate(line):
+                    xx = end-(len(line)-1-i)*(end-start)/max(1,width-1)
+                    yy = bottom-12-(value-lo)/(hi-lo)*(bottom-top-24)
+                    coords.extend((xx, yy))
+                if len(line) > 1:
+                    c.create_line(*coords, fill=colors[arm], width=2, dash=(6, 3) if arm == "B" else ())
+                xx, yy = coords[-2:]
+                c.create_oval(xx-3, yy-3, xx+3, yy+3, fill=colors[arm], outline="")
+            unit = "updates" if update_metric else "waves"
+            self.label(left, bottom+15, f"Last {width} {unit}", MUTED, 9)
+            self.label(right, bottom+15, "Latest", MUTED, 9, anchor="e")
+        else:
+            self.label(x+w/2, (top+bottom)/2, "Waiting for samples", MUTED, 10, anchor="center")
+        self.label(left, bottom+43, f"Wave {wave}" if wave != "All" else "All waves", INK, 10, True)
+        rows = [("Completed", "count", 0, ""), ("Last reward", "latest", 2, ""), ("Avg reward", "reward", 2, ""),
+                ("Survival", "survival", 0, "%"), ("Avg damage", "damage", 1, ""),
+                ("Avg trees", "trees", 1, ""), ("Avg near wall", "wall", 1, "%")]
+        for j, arm in enumerate("AB"):
+            col = right-(1-j)*((w-28)*0.27)
+            self.label(col, bottom+43, arm, colors[arm], 11, True, "e")
+            for i, (name, key, digits, suffix) in enumerate(rows):
+                yy = bottom+64+19*i
+                if not j:
+                    self.label(left, yy, name, MUTED, 9)
+                self.label(col, yy, fmt(stats[arm][key], digits, suffix), INK, 10, True, "e")
+            data = stats[arm]
+            totals = [("Full clears / runs", f"{data['wins']}/{data['runs']}"),
+                      ("Highest wave", data["highest"] or "-"), ("PPO updates", data["updates"])]
+            for i, (name, value) in enumerate(totals):
+                yy = bottom+211+24*i
+                if not j:
+                    self.label(left, yy, name, MUTED, 9)
+                self.label(col, yy, str(value), colors[arm], 10, True, "e")
+        c.create_line(left, bottom+192, right, bottom+192, fill=GRID)
 
     def control_run(self):
         if self.phase == "Finished":
@@ -720,9 +815,12 @@ class ExperimentMonitor(Dashboard):
 
     def tick(self):
         from ab_live import read, active
+        from ab_progress import training_eta
         from types import SimpleNamespace
         try:
-            phase = json.loads((self.folder/"status.json").read_text())["phase"]
+            status = json.loads((self.folder/"status.json").read_text())
+            phase = status["phase"]
+            self.started = status.get("time", 0)
         except (ValueError, OSError):
             phase = self.phase
         if phase in ("Training", "Evaluating") and not active(self.folder):
@@ -750,23 +848,33 @@ class ExperimentMonitor(Dashboard):
         self.label(24, 31, "BrotatoAI    /    A vs B", INK, 16, True)
         self.label(290, 31, phase.upper(), GOLD, 11, True)
         if w >= 990:
+            panel = min(350, max(280, int(w*0.256)))
+            area = w - panel - 12
+            self.comparison_panel(area-12, 116, panel, h-166)
+            groups = []
             for j, (arm, name) in enumerate([("A", "Continued"), ("B", "Fresh")]):
-                x = 24 + j * (w-36)/2
-                width = (w-60)/2
+                x = 24 + j * (area-36)/2
+                width = (area-60)/2
                 v = self.views[2*j]
                 target = self.config["steps"]
                 done = max(0, v.offset + v.total - self.config["starts"][arm]) if v else 0
                 if phase == "Interrupted":
                     done = self.saved[arm] - self.config["starts"][arm]
-                caption = f"{done:,} / {target:,} added"
+                if v:
+                    groups.append((done, v.total))
+                caption = f"{done:,} / {target:,}   {done/target:.1%}"
                 if phase in ("Evaluating", "Finished"):
                     done = target
                     caption = f"{self.config['starts'][arm]+target:,} steps"
                 self.label(x, 75, f"{arm}    {name}", BLUE if not j else MINT, 13, True)
-                self.label(x+width, 75, caption, INK, 11, True, "e")
+                self.label(x+width, 75, caption, INK, 10, True, "e")
                 c.create_rectangle(x,96,x+width,101,fill=GRID,outline="")
                 c.create_rectangle(x,96,x+width*min(1,done/target),101,fill=BLUE if not j else MINT,outline="")
-            for cell, (x, y, cw, ch) in enumerate(cells(4,w-48,h-166)):
+            if phase == "Training" and self.started:
+                eta = training_eta(time.time()-self.started, target, groups)
+                if eta:
+                    self.label(430, 31, f"Training left  ~{eta//60}h {eta%60:02d}m", MUTED, 10)
+            for cell, (x, y, cw, ch) in enumerate(cells(4,area-48,h-166)):
                 i = (0,2,1,3)[cell]
                 self.tiles[i] = (x+24,y+116,cw,ch)
                 v = self.views[i]
@@ -775,7 +883,7 @@ class ExperimentMonitor(Dashboard):
                 elif v and v.job.get("variant"):
                     v.status = "Evaluating " + v.job["variant"]
                 self.tile(i,*self.tiles[i])
-            note = "Click an arena for build details. Closing this monitor leaves the experiment running."
+            note = "Averages use up to 10 completed waves. Click an arena for details. Closing this monitor leaves training running."
             if phase == "Interrupted":
                 note = "Interrupted. Resume restores both checkpoints. See error.log in the experiment directory."
             elif phase == "Evaluating":
