@@ -698,7 +698,7 @@ class Dashboard:
         title = {"upgrade": "LEVEL UP", "take": "CRATE", "discard": "CRATE"}.get(pick["action"], "SHOP")
         if getattr(self, "show_runs", False):
             job = self.views[i].job
-            mode = f"{job.get('variant') or '-'}  {job.get('run') or '-'}/{self.config['runs']//2}"
+            mode = f"{job.get('variant') or '-'}  {job.get('run') or '-'}/{self.local_runs}"
         self.label(x+14, y+19, f"#{i+1}   {title}   /   {mode}", BLUE, 10, True)
         self.label(x+w-14, y+19, f"{state['wallet']}  >  {state['after']} materials", GOLD, 10, True, "e")
         visible = [j for j, offer in enumerate(offers)
@@ -733,7 +733,7 @@ class Dashboard:
             return
         evaluating = getattr(self, "show_runs", False)
         if evaluating:
-            limit = self.config["runs"] // 2
+            limit = self.local_runs
             completed = self.evaluation.finished[i]
             wave = d.get("wave") or (p.job.get("wave") if p else None) or "-"
             current = (p.job.get("run") if p else None) or min(limit, completed+1)
@@ -884,7 +884,11 @@ class ExperimentMonitor(Dashboard):
             tk.Checkbutton(root, text=name, variable=variable, bg=BG, fg=INK, selectcolor=PANEL,
                            activebackground=BG, activeforeground=INK).place(relx=1, x=-180-90*i, y=20, anchor="ne")
         from ab_progress import EvaluationProgress, History, PPO_METRICS
-        self.evaluation = EvaluationProgress(folder)
+        self.triple = "labels" in self.config
+        if self.triple:
+            root.title("BrotatoAI  /  Three-model evaluation")
+        self.evaluation = EvaluationProgress(folder, "ABC" if self.triple else "AB")
+        self.local_runs = self.config["runs"] * len(self.evaluation.arms) // 4
         self.history = History(folder, self.config["waves"])
         self.metric = ttk.Combobox(root, values=[*METRICS, *PPO_METRICS], state="readonly")
         self.metric.current(0)
@@ -983,11 +987,38 @@ class ExperimentMonitor(Dashboard):
                 self.label(col, yy, str(value), colors[arm], 10, True, "e")
         c.create_line(left, bottom+192, right, bottom+192, fill=GRID)
 
+    def draw_three(self, w, h):
+        self.show_runs = True
+        counts = self.evaluation.refresh()
+        goal = self.config["runs"]
+        self.label(24, 31, "BrotatoAI   /   A B C", INK, 16, True)
+        self.label(265, 31, self.phase.upper(), GOLD, 10, True)
+        self.label(394, 31, f"{sum(counts.values())} / {goal*3} runs", INK, 11, True)
+        for i, arm in enumerate("ABC"):
+            x, width = 24+i*(w-36)/3, (w-72)/3
+            color = (BLUE, MINT, GOLD)[i]
+            samples = [row["waves"] for log in self.evaluation.logs for row in log.rows if row.get("arm")==arm]
+            average = f"{sum(samples)/len(samples):.2f}" if samples else "-"
+            self.label(x, 76, f"{arm}   {self.config['labels'][i]}", color, 12, True)
+            self.label(x+width, 76, f"{counts[arm]}/{goal}   Avg waves {average}", INK, 10, True, "e")
+            self.canvas.create_rectangle(x,96,x+width,101,fill=GRID,outline="")
+            self.canvas.create_rectangle(x,96,x+width*counts[arm]/goal,101,fill=color,outline="")
+        for i,(x,y,cw,ch) in enumerate(cells(4,w-48,h-166)):
+            self.tiles[i] = x+24,y+116,cw,ch
+            v = self.views[i]
+            if v:
+                v.status = "Complete" if self.evaluation.finished[i]>=self.local_runs else "Model " + (v.job.get("variant") or "-")
+            self.tile(i,*self.tiles[i])
+        self.label(24,h-23,"Frozen policies   /   Click an arena for build details. Closing this window leaves evaluation running.",MUTED,10)
+
     def control_run(self):
-        if self.phase == "Finished":
+        if self.triple and self.phase == "Finished":
+            self.root.destroy()
+        elif self.phase == "Finished":
             self.comparison()
         elif self.phase == "Interrupted":
-            subprocess.Popen([sys.executable, "-B", "ab_train.py", "--resume", str(self.folder)],
+            script = "compare_three.py" if self.triple else "ab_train.py"
+            subprocess.Popen([sys.executable, "-B", script, "--resume", str(self.folder)],
                              creationflags=subprocess.CREATE_NO_WINDOW)
             self.control.configure(state="disabled")
         else:
@@ -1008,7 +1039,7 @@ class ExperimentMonitor(Dashboard):
             phase = "Interrupted"
         if phase != self.phase:
             self.phase = phase
-            if phase == "Interrupted":
+            if phase == "Interrupted" and not self.triple:
                 for arm in "AB":
                     try:
                         with zipfile.ZipFile(self.folder/arm/"latest.zip") as archive:
@@ -1016,6 +1047,8 @@ class ExperimentMonitor(Dashboard):
                     except (OSError, KeyError, ValueError, zipfile.BadZipFile):
                         self.saved[arm] = self.config["starts"][arm]
             text = {"Finished": "A/B results", "Interrupted": "Resume both"}.get(phase, "Stop and save")
+            if self.triple:
+                text = {"Finished":"Close", "Interrupted":"Resume"}.get(phase, "Stop and save")
             self.control.configure(text=text, state="normal", bg=BLUE if phase in ("Finished","Interrupted") else RED)
         self.thread = phase in ("Training", "Evaluating")
         for i, stream in enumerate(self.streams):
@@ -1026,6 +1059,11 @@ class ExperimentMonitor(Dashboard):
         c = self.canvas
         w, h = c.winfo_width(), c.winfo_height()
         c.delete("all")
+        if self.triple:
+            if w >= 990:
+                self.draw_three(w, h)
+            self.root.after(200, self.tick)
+            return
         self.label(24, 31, "BrotatoAI    /    A vs B", INK, 16, True)
         self.label(290, 31, phase.upper(), GOLD, 11, True)
         if w >= 990:
@@ -1105,8 +1143,9 @@ class ExperimentMonitor(Dashboard):
 
 if __name__ == "__main__":
     root = tk.Tk()
-    latest = next(iter(sorted(Path("runs/ab").glob("*/status.json"), reverse=True)), None)
-    if (latest and json.loads((latest.parent/"experiment.json").read_text()).get("transfer")
+    latest = max((path for group in ("ab", "comparisons") for path in Path("runs", group).glob("*/status.json")),
+                 key=lambda path: path.stat().st_mtime_ns, default=None)
+    if (latest and (latest.parent.parent.name == "comparisons" or json.loads((latest.parent/"experiment.json").read_text()).get("transfer"))
             and json.loads(latest.read_text())["phase"] in ("Training", "Evaluating", "Interrupted")):
         ExperimentMonitor(root, latest.parent)
     else:

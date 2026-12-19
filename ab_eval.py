@@ -11,8 +11,8 @@ import threading
 from ab_train import job, SETUP
 
 
-def assignment(index, run):
-    return "AB"[(index - 1 + run) % 2]
+def assignment(index, run, arms="AB"):
+    return arms[(index - 1 + run) % len(arms)]
 
 
 def records(path):
@@ -34,7 +34,11 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
         progress.job["starter_mode"] = "Fixed"
     progress.job["movement_log"] = folder / f"movement-{index}.jsonl"
     path = folder / f"runs-{index}.jsonl"
+    arms = tuple(models)
     completed = records(path)
+    for n, row in enumerate(completed):
+        if (row["arena"], row["run"], row["arm"]) != (index, n+1, assignment(index, n, arms)):
+            raise ValueError("Saved evaluation order does not match the requested models.")
     if len(completed) > count:
         raise ValueError("This evaluation already has more runs than requested.")
     if len(completed) >= count:
@@ -46,11 +50,11 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
             for n in range(len(completed), count):
                 if (folder.parent/"stop.request").exists():
                     raise InterruptedError("Evaluation stopped.")
-                arm = assignment(index, n)
+                arm = assignment(index, n, arms)
                 model = models[arm]
                 progress.job["policy"] = shops[arm]
                 if adaptive:
-                    progress.job["starter_mode"] = "AI" if arm == "B" else "Fixed"
+                    progress.job["starter_mode"] = "AI" if arm != "A" else "Fixed"
                     progress.features = env.size = model.observation_space.shape[0]
                 progress.job.update(variant=arm, run=n+1, runs=count, recent=(), shop=())
                 progress.checkpoint = model.num_timesteps
@@ -88,11 +92,11 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
         progress.awake.end()
 
 
-def summary(root):
+def summary(root, arms="AB"):
     limit = json.loads((root/"experiment.json").read_text())["waves"]
     trials = [r for i in range(1, 5) for r in records(root/"eval"/f"runs-{i}.jsonl")]
     result = {}
-    for arm in "AB":
+    for arm in arms:
         updates = records(root/arm/"updates.jsonl")
         runs = [r for r in trials if r["arm"] == arm]
         if not runs:
@@ -150,17 +154,24 @@ def compare(root, count):
         size = models[arm].observation_space.shape[0]
         shops[arm] = BuildPolicy(folder, checkpoint, frozen=True, adaptive=size in (AWARE, ENHANCED),
                                  effect_aware=size == ENHANCED)
+    run_frozen(root, config, models, shops, count)
+
+
+def run_frozen(root, config, models, shops, count):
+    if count <= 0 or count % 4:
+        raise ValueError("Choose a positive multiple of four attempts per variant.")
+    folder = root/"eval"
     stop = threading.Event()
     with ThreadPoolExecutor(4) as pool:
-        tasks = [pool.submit(evaluate, i, folder, count//2, config["speed"], models, shops, stop, config["waves"])
+        tasks = [pool.submit(evaluate, i, folder, count*len(models)//4, config["speed"], models, shops, stop, config["waves"])
                  for i in range(1, 5)]
         try:
             for task in as_completed(tasks):
                 task.result()
         finally:
             stop.set()
-    result = summary(root)
-    if set(result) != {"A", "B"} or any(r["runs"] != count for r in result.values()):
+    result = summary(root, models)
+    if set(result) != set(models) or any(r["runs"] != count for r in result.values()):
         raise RuntimeError("Incomplete comparison.")
     (root/"summary.json").write_text(json.dumps(result, indent=2))
     print(result)

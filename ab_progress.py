@@ -84,13 +84,14 @@ def summarize(rows, updates, metric, wave, limit):
 
 class EvaluationProgress:
     """Count only committed attempts. Wave logs can include abandoned attempts."""
-    def __init__(self, folder):
+    def __init__(self, folder, arms="AB"):
+        self.arms = arms
         self.logs = [Log(folder/"eval"/f"runs-{i}.jsonl") for i in range(1, 5)]
-        self.counts = dict(A=0, B=0)
+        self.counts = dict.fromkeys(self.arms, 0)
         self.finished = [0] * 4
 
     def refresh(self):
-        counts = dict(A=0, B=0)
+        counts = dict.fromkeys(self.arms, 0)
         for i, log in enumerate(self.logs):
             log.refresh()
             runs = {r["run"]: r["arm"] for r in log.rows

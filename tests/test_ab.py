@@ -95,6 +95,11 @@ class ComparisonTests(unittest.TestCase):
         self.assertNotIn(b"private-key", data)
         self.assertEqual(json.loads(data)["latest"][1], {"wave": 10})
 
+    def test_three_models_rotate_evenly(self):
+        for i in range(1, 5):
+            labels = [assignment(i, n, "ABC") for n in range(15)]
+            self.assertEqual([labels.count(a) for a in "ABC"], [5, 5, 5])
+
     def test_equal_arenas(self):
         for run in range(10):
             labels = [assignment(i, run) for i in range(1, 5)]

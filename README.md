@@ -114,6 +114,12 @@ Each combat tile summarizes weapon tiers, duplicate counts, item count, armor an
 
 New frozen evaluations record the starting build, selected shop actions and damage events in `eval/waves-<arena>.jsonl`. Each event describes the preceding observation, including nearby enemies and projectiles within 150 game units. These are proximity measurements. The game does not report the attacker here. Open **A/B results** and choose **Wave details** to compare shops and combat rates for a selected wave. Use `runs-<arena>.jsonl` for official attempt counts because interrupted runs can leave partial wave logs.
 
+## Three-model frozen evaluation
+
+Run `compare_three.py --models FRESH.zip ADAPTIVE.zip EFFECTS.zip` using the training environment and three trusted checkpoints with matching build files. The expected movement input widths are 511, 556 and 702, in that order. The first uses SMG. The other two select starters with their own frozen build policies. Each arena cycles through A, B and C five times at 3x speed, for 20 runs per model on Well-Rounded, Danger 3, with a 20-wave limit.
+
+Open **Visualizer.cmd** during the evaluation to follow the four arenas. Closing the monitor leaves evaluation running. The monitor counts completed attempts and reports the mean waves cleared. Results go to `runs/comparisons/<timestamp>/summary.json`. To continue an interrupted comparison use **Resume** or `compare_three.py --resume runs/comparisons/<timestamp>`. Completed attempts are retained and source file hashes are checked on resume.
+
 ## PPO A/B experiment
 
 Close the other isolated arenas and keep Steam running. Both commands use four game windows. Run from the repository directory. Choose a trusted 511-input checkpoint with its matching build policy. Substitute your own paths for the placeholders.
