@@ -7,6 +7,43 @@ import threading
 from weapon_math import build_inputs, forecast, measured
 
 
+def slot_limit(state):
+    return int(state["stats"].get("weapon_slot") or 6)
+
+
+def plan_merges(state):
+    """Only allow a merge paired with a specific funded, beneficial refill."""
+    from adaptive import simulate
+    for offer in state["offers"]:
+        if offer["action"] != "combine":
+            continue
+        enabled = offer.get("available", True)
+        offer["available"] = False
+        if (not enabled or len(state["loadout"]) != slot_limit(state)
+                or not offer.get("weapon") or state["weapons"].count(offer["id"]) < 2):
+            continue
+        best = 0.
+        merged_gain = simulate(state, [offer])[0]
+        for index, buy in enumerate(state["offers"]):
+            if (buy["action"] != "buy" or not buy.get("weapon") or not buy.get("refill_ok")
+                    or "shop_slot" not in buy or not 0 <= buy["price"] <= state["wallet"]):
+                continue
+            ranged = buy["weapon"]["ranged"]
+            cap = state["stats"].get("max_ranged_weapons" if ranged else "max_melee_weapons")
+            equipped = sum(w["ranged"] == ranged for w in state["loadout"])
+            released = int(offer["weapon"]["ranged"] == ranged)
+            if cap is not None and equipped - released + 1 > cap:
+                continue
+            gain, _ = simulate(state, [offer, buy])
+            # Both the refill and the complete transaction must justify their cost.
+            marginal = gain - merged_gain
+            threshold = .03 + .05*buy["price"]/max(1, state["wallet"])
+            if marginal < threshold or gain-threshold <= best:
+                continue
+            best = gain-threshold
+            offer.update(available=True, refill=buy, refill_index=index, price=buy["price"])
+
+
 def trade_options(state):
     """Keep the original button indices, then append affordable two-step trades."""
     offers = state["offers"]
@@ -24,7 +61,7 @@ def trade_options(state):
             if cost > state["wallet"] or buy["id"] == sale["id"]:
                 continue
             # If we already have both space and money, buying preserves the existing weapon.
-            if buy["price"] <= state["wallet"] and len(state["loadout"]) < 6:
+            if buy["price"] <= state["wallet"] and len(state["loadout"]) < slot_limit(state):
                 continue
             trades.append(dict(buy, action="replace", available=True, slot=slot, sold=sale["id"],
                                refund=sale["refund"], cost=buy["price"], price=cost, sale_index=i))
@@ -50,7 +87,7 @@ def features(state, offer):
             vector["matching_set"] = max(vector.get("matching_set", 0), count / 6)
     if offer["action"] in ("combine", "reroll", "go", "buy"):
         vector[f"{name}/slots"] = len(state["weapons"]) / 6
-        vector[f"{name}/remaining"] = state.get("remaining", 1) / 5
+        vector[f"{name}/remaining"] = state.get("horizon", 1.)
     if offer["action"] == "reroll":
         vector["reroll/count"] = state.get("rerolls", 0)
     if offer["action"] in ("replace", "sell"):
@@ -66,7 +103,7 @@ def features(state, offer):
             for key, value in card["effects"].items():
                 vector[f"{name}/effect/{key}"] = math.tanh(value / 5)
         vector[name + "/shortfall"] = math.tanh((offer["cost"] - state["wallet"]) / 25)
-        vector[name + "/remaining"] = state["remaining"] / 5
+        vector[name + "/remaining"] = state.get("horizon", 1.)
     vector["cost"] = offer["price"] / max(1, state["wallet"])
     vector.update(build_inputs(state, offer))
     return vector
@@ -88,7 +125,7 @@ def prior(state, offer):
         score += 0.05 * math.tanh(change["reach"] / 200)
         return score - (0.25 if action == "sell" else 0.05 * offer["price"] / max(1, state["wallet"]))
     if offer["action"] == "combine":
-        return 0.22 if len(state["weapons"]) >= 6 else -0.15
+        return 0.10 if offer.get("refill") else -0.15
     if offer["action"] == "reroll":
         return 0.08 - 0.4 * offer["price"] / max(1, state["wallet"]) - 0.04 * state.get("rerolls", 0)
     change = offer.get("forecast")
@@ -176,15 +213,25 @@ class BuildPolicy:
             if o["action"] in ("lock", "unlock"):
                 if (o["shop_slot"], o["id"]) in row.get("toggled", ()) or (o["action"] == "lock" and row.get("remaining") == 1):
                     o["available"] = False
-        state["offers"] = [dict(o, forecast=forecast(state, o)) for o in trade_options(state)]
-        state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=row.get("remaining", 1))
+        remaining = max(1, row.get("remaining", 1))
+        state.update(sets=row.get("sets", {}), rerolls=row.get("rerolls", 0), remaining=remaining,
+                     horizon=min(remaining/9, 1.), needs=row.get("needs", {}), effect_aware=self.effect_aware)
+        plan_merges(state)
+        state["offers"] = [dict(o, forecast=forecast(state, o) if o.get("available", True) or o["action"] != "combine" else None)
+                           for o in trade_options(state)]
         if self.adaptive:
             from adaptive import evaluate, rank
-            state.update(effect_aware=self.effect_aware, needs=row.get("needs", {}), previous_price=row.get("previous_price"))
+            state["previous_price"] = row.get("previous_price")
             evaluate(state)
         with self.lock:
-            scores = [prior(state, o) + self.predict(features(state, o)) if o.get("available", True) else None
-                      for o in state["offers"]]
+            scores = []
+            for offer in state["offers"]:
+                if not offer.get("available", True):
+                    scores.append(None)
+                    continue
+                learned = self.predict(features(state, offer))
+                offer["legacy"] = learned
+                scores.append(prior(state, offer) + .18*math.tanh(learned))
             if self.adaptive:
                 scores = [rank(state, o, score, self.adaptive.net) if score is not None else None
                           for o, score in zip(state["offers"], scores)]

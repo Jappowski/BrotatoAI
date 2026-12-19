@@ -74,6 +74,38 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(seen, [shops["A"]]*10 + [shops["B"]]*10)
             self.assertEqual([r["waves"] for r in records(Path(tmp)/"runs-1.jsonl")], [10, 10])
 
+    @unittest.skipUnless(importlib.util.find_spec("stable_baselines3"), "Optional PPO dependencies")
+    def test_controlled_evaluation_holds_starter_and_shop_fixed(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from ab_eval import evaluate, records
+        from ab_train import SETUP
+        models = {k: SimpleNamespace(num_timesteps=i, observation_space=SimpleNamespace(shape=(i,)))
+                  for k,i in zip("ABC", [511,556,702])}
+        shared = SimpleNamespace(adaptive=True, frozen=True)
+        env = MagicMock()
+        env.__enter__.return_value = env
+        env.session.setup = SETUP
+        env.reset.return_value = (None, dict(frame=dict(wave=1, gold=0)))
+        env.step.return_value = (None, 1, True, False, dict(outcome="death",
+                                 frame=dict(gold=10, damage_taken=1, trees_destroyed=1)))
+        seen = []
+        def predict(obs, deterministic):
+            self.assertTrue(deterministic)
+            self.assertIs(env.job["policy"], shared)
+            self.assertNotIn("starter_mode", env.job)
+            self.assertFalse(env.job.get("practice_from"))
+            seen.append(env.size)
+            return [0, 0], None
+        for model in models.values():
+            model.predict = predict
+        with tempfile.TemporaryDirectory() as tmp, patch("ppo.LiveEnv", return_value=env), \
+                patch("ab_eval.publish", return_value=MagicMock()):
+            evaluate(1, Path(tmp), 3, 3, models, dict.fromkeys(models, shared), threading.Event(), 20, True)
+            self.assertEqual(seen, [511,556,702])
+            self.assertEqual([r["weapon"] for r in records(Path(tmp)/"runs-1.jsonl")], [SETUP[1]]*3)
+
     def test_ten_wave_summary(self):
         from ab_eval import summary
         with tempfile.TemporaryDirectory() as tmp:

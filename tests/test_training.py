@@ -60,6 +60,37 @@ class EpisodeTests(unittest.TestCase):
         game.client.sendall.assert_called_with(b"RESET|2|50\n")
         policy.choose.assert_called_once()
 
+    def test_practice_repeats_twice_then_starts_fresh(self):
+        game = Mock()
+        game.states.return_value = iter([sample(arena_id=2, wave=6), sample(arena_id=3, wave=6),
+                                         sample(arena_id=4)])
+        session = Episodes(game, job=dict(waves=20, practice_from=6))
+        session.frame = sample(wave=6)
+        session.wave_start = session.equipment(session.frame)
+        for i in (1, 2):
+            session.frame["deaths"] = 1
+            self.assertEqual(session.reset()["wave"], 6)
+            self.assertEqual(session.repeats, i)
+            game.client.sendall.assert_called_with(f"REPEAT|{i}\nRESET|{i}|50\n".encode())
+        session.frame["deaths"] = 1
+        self.assertEqual(session.reset()["wave"], 1)
+        self.assertFalse(session.practice)
+        game.client.sendall.assert_called_with(b"RESET|3|50\n")
+
+    def test_practice_excludes_evaluation_and_checks_inventory(self):
+        game = Mock()
+        game.states.return_value = iter([sample(arena_id=2)])
+        session = Episodes(game, job=dict(waves=20, practice_from=6, variant="C"))
+        session.frame = sample(wave=6, deaths=1)
+        self.assertEqual(session.reset()["wave"], 1)
+        game.client.sendall.assert_called_with(b"RESET|1|50\n")
+        game.states.return_value = iter([sample(arena_id=2, wave=6)])
+        session = Episodes(game, job=dict(waves=20, practice_from=6))
+        session.frame = sample(wave=6, deaths=1, weapons=["pistol"])
+        session.wave_start = session.equipment(session.frame)
+        with self.assertRaisesRegex(RuntimeError, "inventory"):
+            session.reset()
+
     def test_wrong_wave(self):
         game = Mock()
         game.states.return_value = iter([sample(wave=2)])

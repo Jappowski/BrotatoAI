@@ -49,6 +49,8 @@ class Episodes:
         self.job = job or {}
         self.decisions = []
         self.refreshes = 0
+        self.repeats = 0
+        self.practice = False
         if not 1 <= speed <= 10:
             raise ValueError("Speed must be between 1 and 10.")
         self.game = game
@@ -77,11 +79,21 @@ class Episodes:
         if self.setup is None:
             self.setup = setup
         if outcome(old) == "cleared" and old["wave"] < limit:
-            return self.advance(old)
+            row = self.advance(old)
+            self.wave_start = self.equipment(row)
+            return row
+        focus = self.job.get("practice_from", 0)
+        repeat = (focus and not self.job.get("variant") and outcome(old) == "death"
+                  and old["wave"] >= focus and self.repeats < 2)
         kit = ""
+        self.practice = bool(repeat)
+        self.repeats = self.repeats + 1 if repeat else 0
         if self.job:
+            self.job["repeats"] = self.repeats
             self.job.update(needs={}, recent=(), shop=())
-        if self.job.get("starter_mode"):
+        if repeat:
+            kit = f"REPEAT|{old['arena_id']}\n"
+        elif self.job.get("starter_mode"):
             if old.get("starters") and not hasattr(self, "starters"):
                 self.starters = old["starters"]
                 self.initial_stats = old["stats"]
@@ -99,11 +111,19 @@ class Episodes:
             if not row.get("training") or time.monotonic() > deadline:
                 raise RuntimeError(row.get("training_error") or "Reset timed out or was cancelled.")
             if row["arena_id"] != old["arena_id"] and row["control_ready"] and not row["reset_pending"]:
-                if row["wave"] != 1 or self.setup != tuple(row.get(k) for k in ("character", "weapon", "difficulty")):
+                if row["wave"] != (old["wave"] if repeat else 1) or self.setup != tuple(row.get(k) for k in ("character", "weapon", "difficulty")):
                     raise RuntimeError("Loadout or difficulty changed. Training stopped.")
+                current = self.equipment(row)
+                if repeat and current != self.wave_start:
+                    raise RuntimeError("Practice restore changed the wave's starting inventory.")
+                self.wave_start = current
                 self.frame = row
                 return row
         raise ConnectionError("No new arena received.")
+
+    @staticmethod
+    def equipment(row):
+        return (sorted(row.get("weapons", ())), sorted(row.get("items", ())))
 
     def advance(self, old):
         deadline = time.monotonic() + 27
@@ -117,7 +137,28 @@ class Episodes:
                 raise RuntimeError(row.get("training_error") or "Upgrade or shop transition timed out.")
             if pending and row.get("picked_seq") == pending["seq"]:
                 pick = pending["offers"][pending["index"]]
-                if pick["action"] in ("replace", "sell") and not pending.get("sold"):
+                if pick["action"] == "combine":
+                    refill = pick["refill"]
+                    expected = list(pending["weapons"])
+                    expected.remove(pick["id"])
+                    expected.remove(pick["id"])
+                    expected.append(pick["weapon"]["id"])
+                    if pending.get("merged"):
+                        expected.append(refill["id"])
+                        if sorted(row["weapons"]) != sorted(expected):
+                            pending["failed"] = "Merged only. Refill not confirmed."
+                    elif sorted(row["weapons"]) != sorted(expected):
+                        pending["failed"] = "Merge not confirmed."
+                    elif not row.get("offers"):
+                        continue
+                    else:
+                        target = replacement_button(row, dict(refill, cost=refill["price"]))
+                        if target is not None:
+                            pending.update(merged=True, seq=row["seq"], ms=row["ms"])
+                            self.game.client.sendall(f"PICK|{row['seq']}|{target}\n".encode("ascii"))
+                            continue
+                        pending["failed"] = "Merged only. Refill changed or unavailable."
+                elif pick["action"] in ("replace", "sell") and not pending.get("sold"):
                     expected = list(pending["weapons"])
                     expected.pop(pick["slot"])
                     if sorted(row["weapons"]) != sorted(expected):
@@ -148,6 +189,8 @@ class Episodes:
                 self.job["shop"] = tuple(self.decisions)
                 if pick["action"] != "go":
                     name = f"{pick['sold']} -> {pick['id']}" if "sold" in pick else pick["id"]
+                    if pick.get("refill"):
+                        name += " + " + pick["refill"]["id"]
                     balance = pending["after"] - pending["wallet"]
                     label = pending.get("failed") or f"{pick['action'].title()}  {name}  ({balance:+g})"
                     self.job["recent"] = (*self.job.get("recent", ())[-9:], label)
@@ -167,16 +210,18 @@ class Episodes:
                     visited[signature] = visited.get(signature, 0) + 1
                     row["exit_loop"] = visited[signature] >= 3
                 row["remaining"] = self.job["waves"] - old["wave"]
-                if pending and pending.get("sold"):
-                    # An expired purchase command must never trigger a second sale.
-                    pending.update(failed="Sold only. Purchase expired.", after=row["wallet"], arena=old["arena_id"])
+                if pending and (pending.get("sold") or pending.get("merged")):
+                    # An expired second command must never repeat an irreversible first action.
+                    reason = "Merged only. Refill expired." if pending.get("merged") else "Sold only. Purchase expired."
+                    pending.update(failed=reason, after=row["wallet"], arena=old["arena_id"])
                     self.decisions.append(pending)
                     self.job["shop"] = tuple(self.decisions)
                 row["toggled"] = toggled
                 pending = self.job["policy"].choose(row)
                 pick = pending["offers"][pending["index"]]
                 button = pick.get("sale_index", pending["index"])
-                self.game.client.sendall(f"PICK|{row['seq']}|{button}\n".encode("ascii"))
+                extra = f"|{pick['refill_index']}" if pick["action"] == "combine" else ""
+                self.game.client.sendall(f"PICK|{row['seq']}|{button}{extra}\n".encode("ascii"))
         raise ConnectionError("Lost connection between waves.")
 
     def hold(self, enabled, allow_terminal=False):

@@ -63,8 +63,8 @@ def prepare(game, index, dashboard=False):
         code = code.replace('    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:',
                             '    watch_trees(spawner)\n    var enemies = spawner.get("enemies")\n    if typeof(enemies) == TYPE_ARRAY:')
         code = code.replace("hold_until = now + 10000", "hold_until = now + 35000")
-        code = code.replace("    progress.reset_and_save_new_run_state()",
-                            "    if not apply_starter():\n        return\n    progress.reset_and_save_new_run_state()")
+        code = code.replace('    progress.reset_and_save_new_run_state()\n    get_node("/root/RunData").reset(true)',
+                            "    if not dashboard_reset(progress):\n        return")
         code += "\n" + Path(__file__).with_name("dashboard_worker.gd").read_text(encoding="utf-8")
     config = (f'[application]\nconfig/use_custom_user_dir=true\n'
               f'config/custom_user_dir_name="BrotatoAI/{folder.name}"\n'

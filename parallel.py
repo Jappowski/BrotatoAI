@@ -290,7 +290,8 @@ def train(args, views, folder):
         p.goal = p.target = offset + args.steps
         p.status = "Waiting for Brotato"
     (folder/"session.json").write_text(json.dumps(dict(goal=offset+args.steps, speed=args.speed,
-        workers=len(views), starter=getattr(args, "starter", "Fixed"), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
+        workers=len(views), practice_from=getattr(args, "practice_from", 0),
+        starter=getattr(args, "starter", "Fixed"), waves=getattr(args, "waves", 1), inputs=size, loadout=getattr(args, "setup", None), source=str(args.resume) if model else None), indent=2))
     print("Parallel run:", folder.resolve())
     with ExitStack() as stack:
         mode = "a" if getattr(args, "restarting", False) else "x"

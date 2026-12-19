@@ -15,6 +15,12 @@ class Charts(unittest.TestCase):
         self.assertEqual(series(records, "Near wall %"), ((17, 60), 2))
         self.assertEqual(series(records, "Trees cut"), ((), 0))
 
+    def test_practice_filter(self):
+        records = [dict(wave=6, reward=-2), dict(wave=6, reward=6, practice=True)]
+        self.assertEqual(series(records, "Reward", "6", "Standard"), ((-2,), 1))
+        self.assertEqual(series(records, "Reward", "6", "Practice"), ((6,), 1))
+        self.assertEqual(series(records, "Reward", "All", "All"), ((-2,6), 2))
+
     def test_roll(self):
         self.assertEqual(moving_average([]), [])
         self.assertEqual(moving_average([0,2,4]), [0,1,2])

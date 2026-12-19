@@ -84,6 +84,9 @@ def shop_inputs(state, offer):
         removed = [v for w, v in zip(gear, before) if w["id"] == offer["id"]][:2]
     else:
         removed = []
+    if offer.get("refill"):
+        for key, value in profile(offer["refill"]["weapon"], stats).items():
+            delta[key] += value
     for v in removed:
         for key in FIELDS:
             delta[key] -= v[key]

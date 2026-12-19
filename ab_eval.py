@@ -21,7 +21,7 @@ def records(path):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-def evaluate(index, folder, count, speed, models, shops, stop, waves):
+def evaluate(index, folder, count, speed, models, shops, stop, waves, shared_shop=False):
     from ppo import LiveEnv, Progress
     from training import RefreshMovement
     from weapon_math import ARMED
@@ -30,7 +30,7 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
     progress.stop = stop
     progress.job = job(index, speed, waves=waves)
     adaptive = getattr(shops["B"], "adaptive", None) is not None
-    if adaptive:
+    if adaptive and not shared_shop:
         progress.job["starter_mode"] = "Fixed"
     progress.job["movement_log"] = folder / f"movement-{index}.jsonl"
     path = folder / f"runs-{index}.jsonl"
@@ -53,8 +53,9 @@ def evaluate(index, folder, count, speed, models, shops, stop, waves):
                 arm = assignment(index, n, arms)
                 model = models[arm]
                 progress.job["policy"] = shops[arm]
-                if adaptive:
+                if adaptive and not shared_shop:
                     progress.job["starter_mode"] = "AI" if arm != "A" else "Fixed"
+                if adaptive or shared_shop:
                     progress.features = env.size = model.observation_space.shape[0]
                 progress.job.update(variant=arm, run=n+1, runs=count, recent=(), shop=())
                 progress.checkpoint = model.num_timesteps
@@ -163,7 +164,8 @@ def run_frozen(root, config, models, shops, count):
     folder = root/"eval"
     stop = threading.Event()
     with ThreadPoolExecutor(4) as pool:
-        tasks = [pool.submit(evaluate, i, folder, count*len(models)//4, config["speed"], models, shops, stop, config["waves"])
+        tasks = [pool.submit(evaluate, i, folder, count*len(models)//4, config["speed"], models, shops, stop, config["waves"],
+                             config.get("shared_shop", False))
                  for i in range(1, 5)]
         try:
             for task in as_completed(tasks):

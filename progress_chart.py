@@ -52,9 +52,11 @@ METRICS = {"Reward": "reward", "Survival %": "outcome", "Damage taken": "damage_
            "Trees cut": "trees_destroyed", "Near wall %": "wall_pct"}
 
 
-def series(records, metric, wave="All"):
+def series(records, metric, wave="All", scope="All"):
     key = METRICS[metric]
-    rows = [r for r in records if (wave == "All" or r.get("wave") == int(wave)) and r.get(key) is not None]
+    rows = [r for r in records if (wave == "All" or r.get("wave") == int(wave))
+            and (scope == "All" or bool(r.get("practice")) == (scope == "Practice"))
+            and r.get(key) is not None]
     values = tuple(100 * (r[key] == "cleared") if key == "outcome" else float(r[key]) for r in rows[-50:])
     return values, len(rows)
 

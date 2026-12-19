@@ -49,7 +49,7 @@ def simulate(state, plan):
     offense = math.log((power+5)/(before+5))
     defense = math.log(durability(after)/durability(stats))
     sustain = (effects["stat_hp_regeneration"] + effects["stat_lifesteal"])/25
-    economy = (effects["stat_harvesting"]*state["remaining"] + effects["stat_luck"])/100
+    economy = (effects["stat_harvesting"]*min(9, state["remaining"]) + effects["stat_luck"])/100
     mobility = effects["stat_speed"]/100
     need = state["needs"]
     utility = sum(v*(1+need.get(k, 0)) for k, v in zip(
@@ -75,7 +75,7 @@ def evaluate(state):
         gain, defense = (0., 0.)
         if action in ("buy", "upgrade", "take", "sell", "replace", "combine"):
             if action != "combine" or offer.get("weapon") and state["weapons"].count(offer["id"]) >= 2:
-                gain, defense = simulate(state, [offer])
+                gain, defense = simulate(state, [offer, offer["refill"]] if "refill" in offer else [offer])
         offer.update(gain=gain, defense=defense, plan=0.)
         if action == "buy" and gain > 0:
             buys.append(i)
@@ -91,7 +91,10 @@ def evaluate(state):
             for o in cards:
                 if gain-o["gain"] > o["plan"]:
                     o.update(plan=gain-o["gain"], bundle=[c["id"] for c in cards])
-    state["best_buy"] = max([0.] + [state["offers"][i]["gain"] for i in buys])
+    # Estimate the value of preserving cash against the best affordable improvement.
+    state["best_buy"] = max([0.] + [
+        o["gain"] + .88*o["plan"] - .10*o["price"]/max(1, wallet)
+        for o in state["offers"] if o.get("available", True) and o["action"] in ("buy", "combine", "replace")])
 
 
 def vector(s, o):
@@ -100,7 +103,7 @@ def vector(s, o):
     return [float(o["action"] == a) for a in ACTIONS] + [
         o["gain"], o["defense"], o["plan"], s["best_buy"],
         math.tanh(o["price"]/budget), math.tanh(o.get("next_price", 0)/budget),
-        math.tanh(s["rerolls"]/3), math.tanh(budget/100), s["remaining"]/10,
+        math.tanh(s["rerolls"]/3), math.tanh(budget/100), min(s["remaining"], 9)/10,
         len(s["weapons"])/6, math.tanh(durability(stats)/40),
         math.tanh(sum(dps(w["current"]) for w in s["loadout"])/100),
         math.tanh((o.get("forecast") or {}).get("reach", 0)/200),
@@ -151,7 +154,9 @@ def rank(state, offer, legacy, net):
         utility -= .6*state["best_buy"] + .12*offer["next_price"]/max(1, state["wallet"])
     if offer["action"] in ("lock", "unlock"):
         utility += .04 if offer["action"] == "lock" and state["remaining"] > 1 else 0
-    return .35*math.tanh(legacy) + offer["value"] + utility - .1*cost
+    if offer["action"] == "go":
+        utility -= state["best_buy"] * (.5 if state["remaining"] > 1 else 1.)
+    return .35*math.tanh(legacy) + .25*math.tanh(offer["value"]) + utility - .1*cost
 
 
 def credit(decisions):

@@ -88,6 +88,8 @@ def forecast(state, offer):
         return None
     if candidate:
         weapons.append(candidate)
+    if offer.get("refill"):
+        weapons.append(offer["refill"]["weapon"])
     counts, bonuses = synergy_change(state, state["loadout"], weapons)
     effects.update(bonuses)
     after = [adjusted(w, state["stats"], effects) for w in weapons]

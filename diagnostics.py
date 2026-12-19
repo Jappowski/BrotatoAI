@@ -6,6 +6,7 @@ def selected(decisions):
     for state in decisions:
         pick = state["offers"][state["index"]]
         yield dict(action=pick["action"], id=pick.get("id"), sold=pick.get("sold"),
+                   refill=pick.get("refill", {}).get("id"),
                    before=state["wallet"], after=state["after"], failed=state.get("failed"))
 
 
@@ -65,9 +66,11 @@ def wave_metrics(rows, arm, wave):
     def actions(*names):
         return mean(sum(o["action"] in names and not o.get("failed") for o in r["build"]["choices"])
                     for r in group)
+    refills = mean(sum(bool(o.get("refill")) and not o.get("failed") for o in r["build"]["choices"])
+                   for r in group)
     return dict(entered=len(group), cleared=sum(r["outcome"] == "cleared" for r in group),
                 wallet=mean(r["build"]["wallet"] for r in group),
                 weapons=mean(len(r["build"]["weapons"]) for r in group),
-                buys=actions("buy", "replace"), rerolls=actions("reroll"),
+                buys=actions("buy", "replace")+refills, rerolls=actions("reroll"),
                 damage=sum(r["damage_taken"] for r in group)/seconds if seconds else None,
                 kills=sum(r["kills"] for r in group)/seconds if seconds else None)

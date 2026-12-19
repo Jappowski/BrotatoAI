@@ -73,6 +73,68 @@ class ShopTests(unittest.TestCase):
         raw["toggled"].clear()
         self.assertTrue(self.policy.choose(raw)["offers"][3].get("available", True))
 
+    def merge_shop(self, count=6, hit=9, budget=15):
+        state = shop()
+        state["wallet"] = budget
+        state["loadout"] = [weapon("old", "gun") for _ in range(count)]
+        state["weapons"] = ["old"] * count
+        state["offers"][1] = dict(action="combine", id="old", weapon=weapon("old2", "gun", 9),
+                                  price=0, effects={})
+        state["offers"][2].update(refill_ok=True, weapon=weapon("new", "blade", hit))
+        return state
+
+    def test_merge_requires_full_inventory_and_immediate_upgrade(self):
+        for state in (self.merge_shop(3), self.merge_shop(5), self.merge_shop(hit=1),
+                      self.merge_shop(budget=14)):
+            self.assertIsNone(self.policy.choose(state)["scores"][1])
+        state = self.merge_shop()
+        state["stats"]["max_melee_weapons"] = 0
+        state["offers"][2]["weapon"]["ranged"] = False
+        self.assertIsNone(self.policy.choose(state)["scores"][1])
+        state = self.merge_shop()
+        state["offers"][2]["refill_ok"] = False
+        self.assertIsNone(self.policy.choose(state)["scores"][1])
+        state = self.merge_shop()
+        decision = self.policy.choose(state)
+        merge = decision["offers"][1]
+        self.assertEqual(merge["refill"]["id"], "new")
+        self.assertEqual(merge["price"], 15)
+        self.assertEqual(merge["forecast"]["dps"], 8)
+        self.assertIsNotNone(decision["scores"][1])
+
+    def test_merge_then_buy_exact_offer_without_interleaving(self):
+        for changed in (False, True):
+            raw = self.merge_shop()
+            decision = dict(self.policy.choose(raw), index=1)
+            policy = Mock()
+            policy.choose.side_effect = [decision, dict(seq=4, index=0, offers=[raw["offers"][0]])]
+            base = dict(training=True, arena_id=1, control_ready=False)
+            fresh = dict(raw["offers"][2], available=True, price=16 if changed else 15)
+            merged = ["old"]*4 + ["old2"]
+            rows = [dict(base, **raw), dict(base, picked_seq=2, seq=3, ms=450, wallet=15,
+                    weapons=merged, offers=[raw["offers"][0], fresh])]
+            if not changed:
+                rows.append(dict(base, picked_seq=3, seq=4, ms=850, wallet=0,
+                                 weapons=merged+["new"], offers=[raw["offers"][0]]))
+            rows.append(dict(base, arena_id=2, control_ready=True, wave=2))
+            game = Mock()
+            game.states.return_value = iter(rows)
+            session = Episodes(game, job=dict(waves=10, policy=policy))
+            session.setup = (None, None, None)
+            session.advance(dict(wave=1, arena_id=1))
+            self.assertEqual(game.client.sendall.call_args_list[0], call(b"PICK|2|1|2\n"))
+            self.assertEqual("failed" in session.decisions[0], changed)
+            if not changed:
+                self.assertEqual(game.client.sendall.call_args_list[1], call(b"PICK|3|1\n"))
+                self.assertEqual(session.decisions[0]["after"], 0)
+
+    def test_horizon_is_bounded_and_legacy_weight_cannot_dominate(self):
+        self.policy.weights["go/go/remaining"] = 1e6
+        decision = self.policy.choose(dict(shop(), remaining=19))
+        self.assertEqual(decision["horizon"], 1)
+        self.assertLessEqual(decision["scores"][0], .18)
+        self.assertEqual(self.policy.choose(dict(shop(), remaining=9))["scores"], decision["scores"])
+
     def test_recheck_before_purchase(self):
         state = self.policy.choose(shop())
         trade = state["offers"][-1]

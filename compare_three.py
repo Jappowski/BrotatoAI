@@ -36,6 +36,10 @@ def run(root, config):
         shops[arm] = BuildPolicy(root/"eval", path, frozen=True, adaptive=arm != "A",
                                  effect_aware=arm == "C")
         print(arm, model.num_timesteps, width, flush=True)
+    if config.get("shared_shop"):
+        # One frozen object and identical starter on every arena. No exploration or learning.
+        shops = dict.fromkeys(models, shops["C"])
+        print("Movement comparison with frozen shop C and fixed SMG", flush=True)
     run_frozen(root, config, models, shops, config["runs"])
 
 
@@ -45,13 +49,16 @@ def main():
     args = parser.add_mutually_exclusive_group(required=True)
     args.add_argument("--models", nargs=3, type=Path, metavar=("FRESH", "ADAPTIVE", "EFFECTS"))
     args.add_argument("--resume", type=Path)
+    parser.add_argument("--shared-shop", action="store_true", help="Freeze shop C and start all models with SMG")
     options = parser.parse_args()
+    if options.shared_shop and options.resume:
+        parser.error("Resume uses the saved shop mode.")
     if options.resume:
         root = options.resume
         config = json.loads((root/"experiment.json").read_text())
     else:
         config = dict(sources=[str(p.resolve()) for p in options.models], hashes=hashes(options.models),
-                      waves=20, runs=20, speed=3, setup=SETUP, labels=["Fresh", "Adaptive", "Effects"])
+                      waves=20, runs=20, speed=3, setup=SETUP, shared_shop=options.shared_shop, labels=["Fresh", "Adaptive", "Effects"])
         root = Path("runs/comparisons") / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         (root/"eval").mkdir(parents=True)
         (root/"experiment.json").write_text(json.dumps(config, indent=2))

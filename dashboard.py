@@ -34,6 +34,8 @@ SPEEDS = (1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10)
 
 def offer_name(offer):
     action = offer["action"]
+    if offer.get("refill"):
+        return offer_name(dict(id=offer["weapon"]["id"], action="buy")) + " + " + offer_name(offer["refill"])
     if action == "go":
         return "Next wave"
     if action == "reroll":
@@ -142,6 +144,8 @@ def details(shop):
             score = f"{state['scores'][i]:+.2f}" if offer.get("available", True) else "N/A"
             yield f"{mark} {offer['action'].title():8} {offer_name(offer):24} {price_label(offer):>4}  {score}"
             if "gain" in offer:
+                if offer.get("refill"):
+                    yield "    Reserved purchase   " + offer_name(offer["refill"])
                 yield f"    Utility {offer['gain']:+.2f}   Defense {offer['defense']:+.2f}   Value {offer['value']:+.2f}"
                 if offer.get("bundle"):
                     yield "    Plan   " + " + ".join(offer["bundle"])
@@ -192,6 +196,7 @@ def unfinished(path):
             return None
         return argparse.Namespace(setup=setup, workers=workers, waves=waves, speed=speed,
                                   saved=saved, target=config["goal"], character=character,
+                                  practice_from=config.get("practice_from", 6),
                                   weapon=config.get("starter") if config.get("starter") in STARTERS else weapon)
     except (OSError, KeyError, ValueError, TypeError, IndexError, StopIteration, zipfile.BadZipFile):
         return None
@@ -214,7 +219,8 @@ def run_group(args, views, tempo):
     for index, p in enumerate(views, 1):
         p.status = "Launching"
         job = dict(index=index, key=secrets.token_hex(24), setup=args.setup,
-                   waves=args.waves, tempo=tempo, deadline=time.monotonic()+90)
+                   waves=args.waves, tempo=tempo, deadline=time.monotonic()+90,
+                   practice_from=getattr(args, "practice_from", 0))
         job["launch"] = functools.partial(launch_dashboard, index, job)
         p.job = job
     worker(args, views)
@@ -229,7 +235,7 @@ class Dashboard:
         root.configure(bg=BG)
         root.title("BrotatoAI  /  Training dashboard")
         root.geometry("1220x840")
-        root.minsize(1090, 740)
+        root.minsize(1190, 740)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.views = []
         self.thread = None
@@ -260,11 +266,15 @@ class Dashboard:
         self.steps = self.combo(691, 116, ["1,000", "5,000", "10,000", "50,000", "100,000", "250,000", "500,000"])
         self.waves = self.combo(818, 54, [str(n) for n in range(1, MAX_WAVES+1)])
         self.waves.current(2)
+        self.practice = self.combo(881, 78, ["Off", *map(str, range(2, MAX_WAVES+1))])
+        self.practice.set("6")
         self.start_btn = self.button("Start fresh", self.start, MINT, BG)
         self.start_btn.place(relx=1, x=-208, y=101, width=184, height=40, anchor="nw")
         self.resume_btn = self.button("Resume", self.resume, GRID, INK)
         self.results_btn = self.button("A/B results", self.comparison, GRID, INK)
         self.results_btn.place(relx=1, rely=1, x=-24, y=-69, width=114, height=30, anchor="ne")
+        self.button("A/B/C results", self.three_results, GRID, INK).place(
+            relx=1, rely=1, x=-149, y=-69, width=120, height=30, anchor="ne")
         self.monitor_btn = self.button("Live monitor", self.manual, GRID, INK)
         self.monitor_btn.place(relx=1, x=-24, y=18, width=120, height=32, anchor="ne")
         self.slider = tk.Scale(root, from_=0, to=len(SPEEDS)-1, resolution=1, showvalue=False,
@@ -288,6 +298,8 @@ class Dashboard:
         self.metric.current(0)
         self.wave_filter = ttk.Combobox(root, values=["All", *map(str, range(1, MAX_WAVES+1))], state="readonly")
         self.wave_filter.current(0)
+        self.chart_scope = ttk.Combobox(root, values=["Standard", "Practice", "All"], state="readonly")
+        self.chart_scope.current(0)
         self.chart_key = None
         self.model = self.combo(432, 367, list(self.choices))
         self.model.place_configure(y=17, height=34)
@@ -324,6 +336,7 @@ class Dashboard:
     def restore_settings(self, config):
         self.select(config.workers)
         self.waves.set(str(config.waves))
+        self.practice.set(str(getattr(config, "practice_from", 0) or "Off"))
         self.character.set(config.character)
         self.on_character(None)
         self.weapon.set(config.weapon)
@@ -340,6 +353,7 @@ class Dashboard:
         if self.recovery:
             r = self.recovery
             self.resume_btn.place(relx=1, x=-248, y=18, height=32, width=94, anchor="ne")
+            self.practice.set(str(r.practice_from or "Off"))
             self.note.set(f"Incomplete session  /  {r.saved:,} of {r.target:,} saved. Resume restores settings and runs {r.target-r.saved:,} remaining steps.")
             return
         if path and str(ENHANCED)+" inputs" not in self.model.get():
@@ -407,11 +421,50 @@ class Dashboard:
             tk.Button(window, text="Wave details", command=lambda: self.wave_details(window, waves, limit),
                       bg=GRID, fg=INK, relief="flat").place(x=506, y=480, width=104, height=29)
 
-    def wave_details(self, parent, rows, limit):
+    def three_results(self):
+        from ab_eval import records
+        from diagnostics import completed_waves
+        latest = next(iter(sorted(Path("runs/comparisons").glob("*/summary.json"), reverse=True)), None)
+        win = tk.Toplevel(self.root)
+        win.title("BrotatoAI  /  Three-model results")
+        canvas = tk.Canvas(win, width=700, height=425, bg=BG, highlightthickness=0)
+        canvas.pack()
+        def label(x, y, text, color=INK, anchor="w", size=11):
+            canvas.create_text(x, y, text=text, fill=color, anchor=anchor, font=("Segoe UI", size))
+        if not latest:
+            label(24, 34, "No completed three-model comparison yet.")
+            return
+        stats = json.loads(latest.read_text())
+        config = json.loads((latest.parent/"experiment.json").read_text())
+        desc = "Shared shop C   /   Fixed SMG" if config.get("shared_shop") else "Individual shops and starters"
+        label(24, 34, desc, size=16)
+        label(24, 68, f"Well-Rounded   /   Danger 3   /   {config['waves']} waves   /   {config['runs']} attempts per model", MUTED)
+        folder = latest.parent/"eval"
+        trials = [r for f in folder.glob("runs-*.jsonl") for r in records(f)]
+        waves = list(completed_waves(folder, trials))
+        labels = ["Mean waves cleared", "Best waves cleared", "Cleared wave six", "Full clears",
+                  "Mean materials gained", "Mean damage taken", "Mean trees destroyed"]
+        for j, name in enumerate(labels):
+            label(24, 147+j*32, name, MUTED)
+        for i, arm in enumerate("ABC"):
+            x, color = 355+i*155, (BLUE,MINT,GOLD)[i]
+            label(x, 109, f"{arm}   {config['labels'][i]}", color, "e")
+            g = stats[arm]
+            scores = [r["waves"] for r in trials if r["arm"] == arm]
+            sixth = f"{sum(v >= 6 for v in scores)}/{len(scores)}" if config["waves"] >= 6 else "-"
+            values = [f"{g['waves']:.2f}", max(scores), sixth, g["wins"],
+                      *[f"{g[k]:.2f}" for k in ("earned","damage","trees")]]
+            for j, value in enumerate(values):
+                label(x, 147+j*32, value, color, "e")
+        label(24, 391, "Spawns and shop offers vary between runs.", MUTED, size=10)
+        tk.Button(win, text="Wave details", command=lambda: self.wave_details(win, waves, config["waves"], "ABC"),
+                  bg=GRID, fg=INK, relief="flat").place(x=550, y=376, width=115, height=30)
+
+    def wave_details(self, parent, rows, limit, arms="AB"):
         from diagnostics import wave_metrics
         window = tk.Toplevel(parent)
         window.title("BrotatoAI  /  Shop and survival")
-        canvas = tk.Canvas(window, width=535, height=430, bg=BG, highlightthickness=0)
+        canvas = tk.Canvas(window, width=535+120*(len(arms)-2), height=430, bg=BG, highlightthickness=0)
         canvas.pack()
         selector = ttk.Combobox(window, values=list(range(1, limit+1)), state="readonly")
         selector.current(min(6, limit)-1)
@@ -429,7 +482,8 @@ class Dashboard:
                       ("Damage taken per game second", "damage"), ("Kills per game second", "kills")]
             for index, (name, _) in enumerate(fields):
                 text(24, 105+34*index, name, MUTED)
-            for x, arm, color in [(375, "A", BLUE), (495, "B", MINT)]:
+            for i, arm in enumerate(arms):
+                x, color = 375+120*i, (BLUE, MINT, GOLD)[i]
                 text(x, 71, arm, color, "e")
                 data = wave_metrics(rows, arm, wave)
                 for index, (_, key) in enumerate(fields):
@@ -479,13 +533,16 @@ class Dashboard:
         steps = int(self.steps.get().replace(",", ""))
         if checkpoint:
             config = self.recovery
+            practice = self.practice.get()
             self.restore_settings(config)
+            self.practice.set(practice)
             starter = config.weapon if config.weapon in STARTERS else "Fixed"
             steps = config.target - config.saved
             setup = config.setup
         else:
             checkpoint = self.choices[self.model.get()]
         self.args = argparse.Namespace(workers=self.count.get(), setup=setup, resume=checkpoint,
+                                       practice_from=0 if self.practice.get()=="Off" else int(self.practice.get()),
                                        speed=self.tempo[0], waves=int(self.waves.get()), steps=steps, watch=None, starter=starter)
         self.views = make_views(self.args)
         self.checkpoint = None
@@ -602,7 +659,7 @@ class Dashboard:
             self.label(164, 35, "TRAINING DASHBOARD", MUTED, 10, True)
             self.label(365, 35, "MODEL", BLUE, 10, True)
             c.create_line(24, 66, w-24, 66, fill=GRID)
-            for x, name in [(818,"WAVES"),(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"ADD STEPS" if self.model.get() != FRESH else "TOTAL STEPS")]:
+            for x, name in [(881,"RETRY FROM"),(818,"WAVES"),(24,"WORKERS"),(196,"CHARACTER"),(370,"STARTING WEAPON"),(582,"DANGER"),(691,"ADD STEPS" if self.model.get() != FRESH else "TOTAL STEPS")]:
                 self.label(x, 87, name, MUTED, 9, True)
             speed = self.tempo[0]
             self.label(24, 172, f"Speed    {speed:g}x", MINT, 12, True)
@@ -636,16 +693,15 @@ class Dashboard:
         c = self.canvas
         if self.views:
             records = getattr(self.views[0], "metrics", ())
-            caption = "ALL ARENAS"
         else:
             records = self.preview
-            caption = "PREVIOUS SESSION"
         c.create_rectangle(x, y, x+w, y+h, fill=PANEL, outline=GRID)
         left, right = x+14, x+w-14
         metric = self.metric.get()
-        key = (len(records), metric, self.wave_filter.get(), id(self.views))
+        scope = self.chart_scope.get()
+        key = (len(records), metric, self.wave_filter.get(), scope, id(self.views))
         if self.chart_key != key:
-            self.chart_data = series(records, metric, self.wave_filter.get())
+            self.chart_data = series(records, metric, self.wave_filter.get(), scope)
             self.chart_key = key
         scores, count = self.chart_data
         self.metric.place(x=left, y=y+10, width=w-117, height=26)
@@ -687,7 +743,8 @@ class Dashboard:
                                          ("Mean shown", sum(scores)/len(scores) if scores else None)]):
             self.label(left,bottom+83+26*j,label,MUTED,10)
             self.label(right,bottom+83+26*j,f"{val:.2f}" if val is not None else "-",INK,10,True,"e")
-        self.label(left,y+h-18,caption + "   /   Last 50",MUTED,9)
+        self.label(left,y+h-18,"Wave source",MUTED,9)
+        self.chart_scope.place(x=right-110,y=y+h-31,width=110,height=25)
 
     def shop_tile(self, i, x, y, w, h, state):
         c = self.canvas
@@ -743,7 +800,9 @@ class Dashboard:
             elif not self.thread:
                 title = f"{completed}/{limit} runs saved"
         else:
-            title = f"Wave {d.get('wave') or '-'}   Trees {d.get('trees_destroyed', 0)}"
+            retries = getattr(p, "job", {}).get("repeats", 0)
+            suffix = f"Retry {retries}/2" if retries else f"Trees {d.get('trees_destroyed', 0)}"
+            title = f"Wave {d.get('wave') or '-'}   {suffix}"
         self.label(x+14, y+20, f"#{i+1}   {title}", BLUE, 10, True)
         if d.get("weapons"):
             gear, stats = build_lines(d, int((w-26)/7.6))
@@ -1009,11 +1068,12 @@ class ExperimentMonitor(Dashboard):
             if v:
                 v.status = "Complete" if self.evaluation.finished[i]>=self.local_runs else "Model " + (v.job.get("variant") or "-")
             self.tile(i,*self.tiles[i])
-        self.label(24,h-23,"Frozen policies   /   Click an arena for build details. Closing this window leaves evaluation running.",MUTED,10)
+        prefix = "Movement test   /   Shared frozen shop C   /   SMG" if self.config.get("shared_shop") else "Frozen policies"
+        self.label(24,h-23,prefix+"   /   Click an arena for details. Closing this window leaves evaluation running.",MUTED,10)
 
     def control_run(self):
         if self.triple and self.phase == "Finished":
-            self.root.destroy()
+            self.three_results()
         elif self.phase == "Finished":
             self.comparison()
         elif self.phase == "Interrupted":
@@ -1048,7 +1108,7 @@ class ExperimentMonitor(Dashboard):
                         self.saved[arm] = self.config["starts"][arm]
             text = {"Finished": "A/B results", "Interrupted": "Resume both"}.get(phase, "Stop and save")
             if self.triple:
-                text = {"Finished":"Close", "Interrupted":"Resume"}.get(phase, "Stop and save")
+                text = {"Finished":"A/B/C results", "Interrupted":"Resume"}.get(phase, "Stop and save")
             self.control.configure(text=text, state="normal", bg=BLUE if phase in ("Finished","Interrupted") else RED)
         self.thread = phase in ("Training", "Evaluating")
         for i, stream in enumerate(self.streams):

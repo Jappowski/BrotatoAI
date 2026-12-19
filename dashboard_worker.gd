@@ -1,4 +1,5 @@
 # Appended only to the per-process dashboard worker. Never loaded by the regular game.
+var repeat_wave = false
 var next_starter = ""
 var starter_catalog = []
 var starter_sent = false
@@ -15,6 +16,11 @@ func dashboard_message(line):
                 # Only a snapshot produced after this request can carry its sequence.
                 sync_seq = int(sync[2])
                 next_frame = 0
+        return true
+    if line.begins_with("REPEAT|"):
+        if training and not blocked and not reset_pending and (run_lost or deaths > 0):
+            if line == "REPEAT|" + str(authorized_arena):
+                repeat_wave = true
         return true
     if line.begins_with("KIT|"):
         if training and not blocked and not reset_pending:
@@ -111,6 +117,8 @@ func dashboard_tick():
 
 var trees_destroyed = 0
 var offer_buttons = []
+var refill_cards = {}
+var slot_capacity = 6
 var offer_seq = -1
 var picked_seq = -1
 var next_pick = 0
@@ -254,6 +262,18 @@ func can_sell(run, w):
         and not run.get_player_effect_bool(keys.lock_current_weapons_hash, 0)
         and not run.get_player_effect_bool(keys.burn_weapon_give_primitive_bonus_hash, 0))
 
+func dashboard_reset(progress):
+    var run = get_node("/root/RunData")
+    if repeat_wave:
+        repeat_wave = false
+        run.reset_to_start_wave_state()
+        return true
+    if not apply_starter():
+        return false
+    progress.reset_and_save_new_run_state()
+    run.reset(true)
+    return true
+
 func apply_starter():
     if next_starter == "":
         return true
@@ -322,6 +342,7 @@ func build_frame(data):
         data.items.append(item.my_id)
     data.wallet = run.get_player_gold(0)
     offer_buttons.clear()
+    refill_cards.clear()
     var scene = get_tree().current_scene
     if not between_waves() or entering_wave or not is_instance_valid(scene) or OS.get_ticks_msec() < next_pick:
         return
@@ -329,6 +350,7 @@ func build_frame(data):
     if panel != null and panel.is_visible_in_tree():
         data.offers = []
         data.bonuses = {}
+        slot_capacity = int(stats.get("weapon_slot", 6))
         scan_offers(panel, data.offers, scene.name == "Shop", data.bonuses)
         data.sets = {}
         for weapon in player_data.weapons:
@@ -394,8 +416,11 @@ func scan_offers(node, offers, shop, bonuses):
                         offer.sets = []
                         for tag in resource.sets:
                             offer.sets.append(tag.my_id)
-                        if player.weapons.size() >= 6:
+                        if player.weapons.size() >= slot_capacity:
                             enabled = false
+                        offer.refill_ok = box.active and box.value >= 0 and box.value <= get_node("/root/RunData").get_player_gold(0)
+                        if offer.refill_ok:
+                            refill_cards[offers.size()] = {"card":box, "item":resource, "price":box.value}
                     offer.shop_slot = box.get_instance_id()
                     offer.locked = box.locked
                     offer.price = box.value
@@ -414,7 +439,7 @@ func scan_offers(node, offers, shop, bonuses):
         scan_offers(child, offers, shop, bonuses)
 
 func select_offer(parts):
-    if parts.size() != 3 or not training or not between_waves() or parts[1] != str(offer_seq):
+    if not parts.size() in [3, 4] or not training or not between_waves() or parts[1] != str(offer_seq):
         return
     if not parts[2].is_valid_integer():
         return
@@ -444,8 +469,17 @@ func select_offer(parts):
         next_pick = OS.get_ticks_msec() + 400
         return
     if button is Resource:
+        if parts.size() != 4 or not parts[3].is_valid_integer():
+            return
+        var refill = refill_cards.get(int(parts[3]))
+        if refill == null or not is_instance_valid(refill.card) or not refill.card.active or not refill.card.is_visible_in_tree():
+            return
+        if refill.card.item_data != refill.item or refill.card.value != refill.price:
+            return
         var scene = get_tree().current_scene
         var run = get_node("/root/RunData")
+        if run.players_data[0].weapons.size() != slot_capacity or refill.price > run.get_player_gold(0):
+            return
         if is_instance_valid(scene) and scene.name == "Shop" and button in run.players_data[0].weapons and run.can_combine(button, 0):
             picked_seq = offer_seq
             offer_buttons.clear()

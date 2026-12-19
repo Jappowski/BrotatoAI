@@ -169,8 +169,12 @@ class LiveEnv(BrotatoEnv):
             from adaptive import needs
             record["earned"] = record["gold"] - self.start_gold
             self.job["needs"] = needs(record, p.motion, self.start_hp)
-            self.job["policy"].wave_result(self.job["index"], self.session.decisions, record,
-                                           info["outcome"], self.job["waves"])
+            record["practice"] = self.session.practice
+            record["retry"] = self.session.repeats
+            # A replay trains movement only. The original run already credited the shop.
+            if not self.session.practice:
+                self.job["policy"].wave_result(self.job["index"], self.session.decisions, record,
+                                               info["outcome"], self.job["waves"])
             self.session.decisions.clear()
         record.update(p.motion, policy_update=p.updates, inputs=p.features, checkpoint=p.checkpoint)
         record.update(episode=p.episodes, step=p.steps, outcome=info["outcome"],
